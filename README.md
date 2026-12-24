@@ -17,3 +17,9 @@ Development happens in the `media-hub-ws` workspace:
 
 See the workspace `docs/` and `AGENTS.md` for setup, GPU allocation, asset
 archiving, and beads workflow.
+
+## Design
+
+- [High-level design (draft for review)](docs/design/high-level-design.md)
+- [Models and prior art survey](docs/design/model-and-prior-survey.md)
+- [HRX / Loom audio serving surface analysis](docs/analysis/loom-audio-serving-surface.md)
