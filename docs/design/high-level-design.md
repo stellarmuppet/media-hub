@@ -2,6 +2,7 @@
 
 Status: **draft for review** (`sw-dt8`, 2026-12-24). Not yet locked in.
 Companion documents: [Loom serving surface analysis](../analysis/loom-audio-serving-surface.md),
+[Loom upstream WIP inventory](../analysis/loom-upstream-wip-inventory.md),
 [models and prior art survey](model-and-prior-survey.md).
 
 ## 0. The one-page version
@@ -38,7 +39,7 @@ Proposed decisions to review:
 | D1 | Rust Cargo workspace; one binary `media-hub` where `media-hub serve` is the daemon and other subcommands are RPC clients | Python monolith; separate daemon/CLI binaries |
 | D2 | Hub is a PipeWire client (capture/playback streams + virtual content sink); logical audio graph exposed via RPC/CLI | Manage PipeWire via subprocesses (`pw-cli`, `wpctl`); own ALSA devices exclusively |
 | D3 | Control plane = JSON-RPC 2.0 over a Unix socket, CLI mirrors it 1:1 with `--json`; no MCP in the core | MCP server; HTTP REST; gRPC |
-| D4 | Model plane = `loom-serve` over HTTP profiles, plus one live recognition WebSocket endpoint added to our `hrx-system` fork; hub keeps a finite-upload fallback | Embed native Loom serving; finite uploads only; custom host process |
+| D4 | Model plane = `loom-serve` over existing HTTP profiles; live audio path aligns with upstream's realtime/speech WIP (see [WIP inventory](../analysis/loom-upstream-wip-inventory.md)) instead of our own fork endpoint; hub keeps a narrow recognizer adapter and a finite-upload fallback | Build our own live recognition WS bridge in the fork; embed native Loom serving; finite uploads only |
 | D5 | Cascaded pipeline for v0/v1; full-duplex speech-to-speech models are a later research alternative | Moshi/PersonaPlex-style end-to-end S2S now |
 | D6 | Decision models (SystemOne-style, plus acoustic turn/activity models) drive turn-taking, routing, barge-in; deterministic policy thresholds and timeouts remain fallbacks | Fixed VAD/timeout endpointer; LLM-only policy |
 | D7 | Barge-in via output *generations*: cancel current response stream, keep partial spoken-text state, never cancel agent work | Stop on any speech; no cancellation |
@@ -316,15 +317,25 @@ hatch.
   phrase finishes with a `Loom-Request-Metrics` trailer whose timing fields are
   logged. Voices: stock voices come from the package; uploaded voices are
   registered with `POST /v1/audio/voices` at startup/after model reload (they
-  do not survive model unload, so the hub owns re-registration).
+  do not survive model unload, so the hub owns re-registration). Upstream's
+  draft speech stack (ABI 3, growable context, ordered voices, persistent
+  "takes"; see the WIP inventory) will later enable multi-voice dialogue and
+  saved voices/performances; it is not a v0 dependency.
 - **Streaming ASR** — a `StreamingRecognizer` consumes 16 kHz mono F32 and
-  emits typed events: `transcript` (segment id, revision, text, final) and
-  optionally `activity` (start, end, probability). The live transport is the
-  fork's WebSocket bridge (§3.4); a finite-upload fallback (`/v1/audio/transcriptions`
-  at utterance end) implements the same trait so the hub is testable before the
-  bridge lands. Per-utterance streams are opened with pre-roll, closed with
-  explicit finish; a single utterance hitting a package limit (Moonshine:
-  40.96 s) is force-committed and continued in a new stream.
+  emits typed events: `partial`/`transcript` revisions (segment id, revision,
+  text) and a committed `final`, plus optional `activity` (start, end,
+  probability) and model EOU signals. Only the `final` feeds the LLM/agent;
+  partials drive live indicators and turn decisions. The live transport aligns
+  with upstream's realtime/speech work (§3.4) — an upstream `/v1/realtime`
+  session or continuing recognition stream when available — with
+  `/v1/audio/transcriptions` (utterance end) as the working fallback.
+  Per-utterance streams are opened with pre-roll and closed with explicit
+  finish; an utterance hitting a package limit is force-committed and
+  continued. **Quality tiers**: the hub keeps the utterance audio and records
+  whether the final came from a streaming model or a full-context verify pass;
+  when a high-quality batch/offline model is configured, the final may be
+  re-decoded with it (the DEVL / late-verify idea; exactness-grade engine
+  support is a later Loom item).
 - **Decisions** — `POST /v1/systemone`: `state` plus named typed questions.
   The hub wraps this in named **decision templates** (stable question text and
   criteria, e.g. `turn_complete`, `intent_route`, `barge_in`,
@@ -553,34 +564,34 @@ session with generations, cancellation, and duplex audio. Why not MCP: MCP is
 text-first tool request/response, not a realtime media transport. Neither is
 ruled out as an adapter later.
 
-### 3.4 Loom live recognition bridge (proposed fork feature)
+### 3.4 Loom live-audio access: align with upstream WIP
 
-The only Loom change planned for v0 is a thin WebSocket endpoint over the
-existing native recognition stream (`loom_serve_registry_try_open_recognition`,
-`stream_write/credit/finish`, `stream_peek/consume`) using the existing
-WebSocket transport, request ledger, and metrics. Sketch (names/paths to be
-locked in the fork design):
+Upstream is building the live voice surface itself (details in
+[the WIP inventory](../analysis/loom-upstream-wip-inventory.md)):
 
-- `GET /v1/audio/live/transcription` with WebSocket upgrade (subprotocol
-  `loom.audio.v1`), same listener grants/bounds as other profiles.
-- Client sends `{"type":"open","model":"…","outputs":["transcript","activity"],"language":…,"prompt":…}`.
-  Server replies `opened` with normalized geometry (sample rate, channels)
-  or `error`. Client then sends binary PCM frames in that geometry (S16LE or
-  F32LE declared in `open`).
-- Server sends JSON events mirroring the native contract: `transcript`
-  `{segment_id, revision, text, final, start_ms?, end_ms?}`; `activity`
-  `{start_ms, end_ms, prob}`; `stats` fields copied from
-  `stream_statistics`; `error`. Client sends `{"type":"finish"}` for EOF;
-  closing the socket cancels. The bridge pauses reading when the native input
-  ring has no credit (transport backpressure) and pauses native consumption
-  when the client is slow.
-- HTTP `/v1/audio/transcriptions` remains unchanged for finite uploads;
-  speech stays on `/v1/audio/speech` (phrase-chunked requests) for v0. If
-  cross-phrase prosody or incremental text becomes a real limitation, a
-  `speech` live session with incremental text is the next fork addition.
-- Test against the deterministic CPU fixture
-  `loom/src/loom/serve/fixture/recognition` plus the learned Moonshine package
-  on GPU 1.
+- closed draft **#2056** (`/v1/realtime?model=assistant`, WebSocket): named
+  assistants composing recognition, text, speech and optional activity
+  deployments; OpenAI GA-style events (`input_audio_buffer.append/commit`,
+  `response.create`, `response.output_audio.delta`, `response.cancel`,
+  `conversation.item.truncate`, `function_call_output`), base64 PCM16 24 kHz
+  mono, `server_vad` via the activity service, tools, interruption, weighted
+  execution budget. It was closed for splitting into reviewable PRs; its head
+  ref is preserved as the integration reference.
+- draft stack **#4234 / #4240 / #4230 / #4241**: growable speech request
+  caches, Speech ABI 3 (fixed/growable state, ordered voices, portable takes),
+  and HTTP save/replay of voice references and performances.
+- **#2132** continuing-text speech is design-blocked; do not depend on it.
+
+Hub plan: do not add a competing live-audio wire protocol to our fork. The
+hub's `StreamingRecognizer` and speech clients stay transport-agnostic; the
+M2 bring-up uses existing HTTP profiles with the finite-upload fallback and
+Loom CPU fixtures, and can optionally spike (read-only) against the preserved
+#2056 head ref to validate event semantics. When upstream lands live
+recognition or realtime sessions, one adapter speaks it. The hub's turn
+controller, decision models, agent bridge, audio plane and traces remain
+hub-owned whether or not Loom's realtime endpoint is used. TTS continues with
+phrase-chunked `/v1/audio/speech` requests; incremental text into speech waits
+for an approved upstream design.
 
 ### 3.5 Agent bridge protocol boundary
 
@@ -594,7 +605,7 @@ voice layer and trace see, regardless of adapter.
 
 ### 3.6 Versioning
 
-`mh.rpc.v1`, `mh.surface.v1`, `loom.audio.v1`, and an event `schema_version`
+`mh.rpc.v1`, `mh.surface.v1`, and an event `schema_version`
 in the log header. Additive fields allowed in events; unknown event kinds
 logged and ignored by old readers; breaking changes bump versions. Loom
 profiles are OpenAI-shaped and validated via `/v1/models` capabilities rather
@@ -602,39 +613,47 @@ than assumed.
 
 ## 4. Models
 
-Selection criteria: true streaming behavior and latency, license
-compatibility, fit to Loom's execution model and portability targets,
-footprint within the smaller-machine budget, language coverage, and active
-maintenance. Candidate details and sources are in the
+Selection criteria: **output quality first** (within the machine's budget),
+then streaming behavior and latency, license compatibility, fit to Loom's
+execution model and portability targets, language coverage, and active
+maintenance. Candidate details, numbers, and sources are in the
 [survey](model-and-prior-survey.md).
 
-**v0 defaults (on this host, GPU 1):**
+**v0 defaults (on this host, GPU 1) and quality-first targets:**
 
-| Role | Model | Integration | Caveats / next step |
+| Role | v0 bring-up | Quality target / next port | Caveats |
 | --- | --- | --- | --- |
-| Streaming ASR | **Moonshine Streaming Tiny** | Existing Loom package (`hrx-library`), AMDGPU; live via fork WS bridge; finite fallback | English only; ≤ 40.96 s per stream; no diarization/alignment. Next candidate: port **Nemotron 3.5 ASR Streaming 0.6B** (40 locales, 80 ms–1.12 s chunks) |
-| TTS | **Pocket TTS** | Existing Loom package; `/v1/audio/speech` per phrase, voice upload for custom voices | English; stock voices (alba/marius/anna); 4 rows; 4,096 input tokens; speed 1. Next candidate: Qwen3-TTS (Apache-2.0, multilingual, cloning) or Kokoro/Supertonic for light fallback |
-| Chat / companion brain | Loom chat deployment bound to the `chat` role | `/v1/chat/completions` SSE, full history | Pick deployment by `doctor` on host vs smaller machine; Qwen3.8-Flash-Next / 27B in library today; loom-fun has smaller packages |
-| Decisions | SystemOne profile via `/v1/systemone` | Hub decision templates; model port required | No learned decision package in `hrx-library` yet; port candidate Laya (421M ModernBERT, Apache-2.0) or similar; deterministic fallback until ported |
-| VAD / activity | Loom activity model (port FireRedVAD or Silero) | Recognition service activity output or Loom utility model | No package yet; bootstrap energy/VAD only for tests, not product |
-| Wake word | Loom port of openWakeWord-style model (CPU for efficiency) | Hub analyzer, or device-side later | Synthetic-data training path; phrase(s) to be chosen in review |
-| Turn detection | Smart Turn v3 port (audio) and/or text `turn_complete` decision | Decision template / analyzer | 8 MB int8, 23 languages, BSD-2-Clause; needs an audio-classifier service shape in Loom |
-| Denoise | RNNoise via `nnnoiseless` (Rust) | `signal` analyzer, per-surface toggle | Evaluate against ASR WER; DeepFilterNet3 as optional Loom port later |
-| AEC | none for headset v0 | PipeWire/WebRTC AEC when speaker surfaces arrive | Order AEC before denoise |
+| ASR (partials + final) | **Moonshine Streaming Tiny** (only recognition package in `hrx-library` today; AMDGPU; adapter with finite fallback) | **Qwen3-ASR-1.7B family** (Apache-2.0, 52 languages, 5.76% avg English WER): Qwen3-ASR for offline finals, Confucius4-R2T2 checkpoint for stable-prefix streaming; **Nemotron 3.5 ASR Streaming 0.6B** (40 locales) for native streaming; **Cohere Transcribe 2 / Granite Speech 5.0 470M** as batch-final candidates | Moonshine: English only, ≤ 40.96 s per stream, no diarization/alignment — bootstrap only. Finals follow the verified-final tier (§2.4) |
+| TTS | **Pocket TTS** (existing Loom package; `/v1/audio/speech` per phrase; voice upload) | Qwen3-TTS (Apache-2.0, 10 languages, cloning), Kokoro/Supertonic as light alternatives; upstream ABI 3 + takes for multi-voice/persistent voices when landed | English stock voices (alba/marius/anna); 4 rows; 4,096 input tokens; speed 1 |
+| Chat / companion brain | Loom chat deployment bound to the `chat` role | Same; pick per machine budget | `/v1/chat/completions` SSE, full history; Qwen3.8-Flash-Next / 27B in library today; loom-fun has smaller packages |
+| Decisions | SystemOne profile via `/v1/systemone`; deterministic thresholds until a model port lands | Laya-class decision model (421M ModernBERT, Apache-2.0) or similar; port to Loom | No learned decision package in `hrx-library` yet |
+| VAD / activity | Loom activity model (port FireRedVAD or Silero) | Recognition service activity output | No package yet; energy VAD for tests only |
+| Wake word | Loom port of openWakeWord-style model (CPU for efficiency) | Device-side wake word on discrete surfaces later | Phrase(s) to choose in review |
+| Turn detection | Smart Turn v3 port (audio) and/or text `turn_complete` decision; EOU tokens from ASR models when present | Same, fed as decision inputs | 8 MB int8, 23 languages, BSD-2-Clause |
+| Denoise | RNNoise via `nnnoiseless` (Rust) | DeepFilterNet3 optional Loom port; A/B against ASR WER | Per-surface toggle |
+| AEC | none for headset v0 | PipeWire/WebRTC AEC on speaker surfaces (before denoise) | — |
 
-**Loom gaps to close (work items, not blockers for M0–M1):**
+**Loom gaps to close (work items, not blockers for M0–M1)** — see the
+[WIP inventory](../analysis/loom-upstream-wip-inventory.md) for what upstream
+is already doing:
 
-- G1 live recognition WS bridge (M2, in `hrx-system` fork).
-- G2 optional incremental-text speech session (only if phrase chunking is
-  insufficient).
+- G1 live audio over the network: **align with upstream** `/v1/realtime` /
+  continuing recognition work; hub adapter + finite fallback now, optional
+  spike against the #2056 head ref; no own wire protocol.
+- G2 incremental text into speech: upstream design-blocked (#2132); hub uses
+  phrase-chunked HTTP TTS and revisits only if upstream approves.
 - G3 utility model packages: VAD/activity, wake word, audio turn classifier
-  (Smart Turn v3), denoise (later).
+  (Smart Turn v3), denoise (later); plus EOU-aware ASR checkpoints (Parakeet
+  EOU, turn-aware Qwen3-ASR LoRA).
 - G4 decision model package for `/v1/systemone`.
-- G5 multilingual ASR/TTS ports for v1.
-- G6 Vulkan/SPIR-V validation and CPU (`task`) ports where needed for the
-  smaller machine.
+- G5 quality ASR/TTS ports: Qwen3-ASR-1.7B family (Confucius4-R2T2), Nemotron
+  3.5 ASR Streaming 0.6B, Cohere Transcribe 2 / Granite Speech 5.0, Qwen3-TTS;
+  multilingual.
+- G6 Vulkan/SPIR-V validation and CPU (`task`) ports where needed (upstream is
+  hardening Vulkan; track #3692 and Vulkan branches).
 - G7 any service-shape additions (e.g. audio classifier) kept minimal and
-  aligned with existing recognition/decision patterns.
+  aligned with existing recognition/decision patterns; upstream ABI 3 / takes
+  are theirs, not ours.
 
 **Assets and provenance.** Initial needs: Moonshine package + weights;
 Pocket TTS package + stock voice recordings; small test fixtures (synthetic
@@ -651,11 +670,11 @@ locks this design):
 | --- | --- | --- | --- |
 | **M0 Foundations** | Cargo workspace; protocol types; config; RPC server/client; CLI skeleton; event log + trace skeleton; `serve` loop; `doctor`; CI script | `media-hub serve` + `rpc system.status` roundtrip over Unix socket; protocol serde tests; `doctor` reports missing Loom/socket cleanly; simulated backend compiles | — |
 | **M1 Audio plane** | `audio` graph/mixer/envelopes/arbitration/timeline; PipeWire backend; virtual content sink; taps/record/play; `audio.*` CLI | Golden tests for fade/duck envelopes and mixer; on VOID headset: live tone playback, 10 s mic capture, duck demo, tap recording; `audio graph --json` stable | M0 |
-| **M2 Model plane + live bridge** | Install `hrx-loom` SDK + fetch models (cache); fork WS live recognition endpoint with fixture + Moonshine tests; hub `models` clients, role registry, fakes; `asr listen`, `tts say`, `models status` | Fork endpoint streams transcript revisions/activity from fixture on CPU and Moonshine on GPU 1; `tts say` streams phrase PCM to sink; first-audio and RTF timings recorded; failure-mode tests | M0; parallel with M1 |
+| **M2 Model plane + live bridge** | Install `hrx-loom` SDK + fetch models (cache); hub `models` clients (HTTP profiles SSE/PCM/voices/transcriptions/systemone), role registry, fakes; finite-upload recognizer fallback + deterministic Loom fixtures; optional spike against upstream #2056 head ref; `asr listen`, `tts say`, `models status` | Client conformance against Loom CPU fixtures; finite transcription + phrase TTS against fixture/Loom GPU; first-audio/RTF timings recorded; failure-mode tests; upstream live path tracked in the WIP inventory (no fork endpoint required) | M0; parallel with M1 |
 | **M3 Turn loop v0** | PTT + turn controller; pre-roll + streaming ASR per utterance; VAD/silence commit + timeout; chat SSE; phrase chunker; TTS streaming; barge-in generations; conversation state; trace + replay | Scripted e2e: fixture audio → hub (sim audio backend) → Loom fixture servers passes in CI; live PTT conversation with local models; barge-in cuts audio and next turn's prompt contains spoken prefix; `trace last` shows stage timings | M1, M2 |
 | **M4 Decisions + always-on** | SystemOne wrapper + template/threshold config; port a decision model package to Loom; Smart Turn v3 and/or text EOU; VAD/activity model; wake word in Loom; RNNoise; `decide`, `monitor`, `signal analyze` | Wake word starts session; EOU decision logged with probabilities and beats fixed timeout on fixtures; backchannel vs interrupt fixtures; denoise toggle changes ASR input (A/B logged); decision fallbacks tested | M3 |
 | **M5 Agents + content routing** | `AgentSession` trait + companion session + one external adapter; submissions, status, announcements; content bus virtual sink; duck rules for content vs response/sfx; SFX assets; `agents.*` CLI | Voice "ask <agent> …" creates session and acknowledges; completion announcement queued/announced by policy; music through `media_hub.content` ducks −12 dB during response and restores; cancel/timeout tests | M3 |
-| **M6 Surfaces + portability** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; Vulkan smoke of ASR/TTS packages documented; clean-machine deployment runbook | M4, M5 |
+| **M6 Surfaces + portability + quality models** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; first ASR quality port (Qwen3-ASR family / Confucius4-R2T2 or Nemotron 3.5 Streaming) with verify-late final comparison; model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; Vulkan smoke of ASR/TTS packages documented; WER/latency comparison (Moonshine vs quality target) recorded; clean-machine deployment runbook | M4, M5 |
 
 **Testing strategy**
 
@@ -678,8 +697,8 @@ locks this design):
 
 | Risk | Mitigation |
 | --- | --- |
-| Fork drift from `ROCm/hrx-system` | Keep the live bridge small, isolated in new files, with its own tests and a written design; rebase regularly; upstream later with permission |
-| English-only v0 models | Accept for v0; M6 ports Nemotron 3.5 streaming and a multilingual TTS as the first upgrades |
+| Fork drift from `ROCm/hrx-system` | Check the [WIP inventory](../analysis/loom-upstream-wip-inventory.md) before any serving change; keep the fork small; align live audio with upstream's realtime series; rebase regularly; upstream writes need permission |
+| Bootstrapped, English-only v0 models | Moonshine is bring-up only; the quality-model plan (§4) has named targets; the recognizer interface supports a verified-final tier from day one; quality port scheduled for M6 (earlier spike if budget allows) |
 | Decision model port slips | Deterministic VAD/timeout/LLM-free fallbacks from M3; decision templates and thresholds exist independent of the model |
 | Latency on smaller machine | Streaming everywhere; model sizing by role in config; benchmark in M6; text decisions are tiny compared with chat |
 | Vulkan/SPIR-V gaps | Validate early (M2/M6 spikes); RDNA3 native is the fallback target on AMD hardware |
@@ -691,9 +710,10 @@ locks this design):
 
 1. **Language and shape.** Rust workspace, single `media-hub` binary with
    `serve` + RPC CLI (recommended) — or Python monolith for faster hacking?
-2. **Live ASR path.** Add the WS live recognition endpoint to our
-   `hrx-system` fork (recommended) vs embed native serving vs start with
-   finite uploads only?
+2. **Live ASR path.** Align with upstream's realtime/speech WIP — hub adapter
+   + finite fallback now, optional spike against the preserved #2056 head ref,
+   no competing fork endpoint (recommended after the WIP inventory) — or build
+   our own short-term bridge anyway?
 3. **Decision layer in v0.** Model-driven `turn_complete`/`barge_in`/
    `intent_route` from M3–M4 with deterministic fallbacks (recommended), or
    PTT + silence timeout first and decisions later?
@@ -716,3 +736,8 @@ locks this design):
 10. **Lock-in mechanics.** After review: mark this doc accepted, create ADRs
     for any changed decisions, and split §5 milestones into beads with
     dependencies.
+11. **ASR quality budget.** For the smaller machine (specs still unknown):
+    can we afford a 1.7B-class ASR (Qwen3-ASR family) alongside chat + TTS and
+    a verify-late final, or do we size ASR to a 0.6B-class streaming model
+    (Nemotron 3.5 / Granite 470M) and use the larger model only on this host?
+    Which languages must v1 cover beyond English?

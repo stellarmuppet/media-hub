@@ -23,3 +23,4 @@ archiving, and beads workflow.
 - [High-level design (draft for review)](docs/design/high-level-design.md)
 - [Models and prior art survey](docs/design/model-and-prior-survey.md)
 - [HRX / Loom audio serving surface analysis](docs/analysis/loom-audio-serving-surface.md)
+- [Loom upstream WIP inventory (speech, realtime, media, serving)](docs/analysis/loom-upstream-wip-inventory.md)

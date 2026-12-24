@@ -108,23 +108,97 @@ Sources: <https://hackernoon.com/20-best-open-source-ai-decision-models-you-can-
 <https://systemonemodels.org/guides/jev-alternatives>,
 <https://github.com/rajasekharponakala/awesome-system1-decision-models>.
 
-## 4. Streaming ASR candidates
+## 4. Streaming ASR and the utterance-vs-streaming question (updated 2026-12-24)
 
-| Model | Size | Languages | Streaming | License (per publisher) | Fit / status |
+The old tension is still real, but 2026 has changed its shape: offline
+(full-utterance, bidirectional) models still own accuracy, while streaming has
+split into several practical approaches, including ways to get offline-grade
+*finals* from a streaming session.
+
+**Accuracy is still led by offline models.** On the Open ASR Leaderboard
+snapshot (refreshed 2026-11-27), the top open-weight entries are offline
+models: Cohere Transcribe 2 (Dec 7, Apache-2.0, 2B / 450M Nano; claimed 4.97%
+and 5.77% English avg WER), a Qwen3-ASR fine-tune, NVIDIA
+Nemotron-3.5-Transcribe-30B-A4B (Oct, OpenMDW-1.1, 30B-A4B MoE, offline, 40
+languages, up to 1 h), Qwen3-ASR-1.7B (Jan 2026, Apache-2.0, 52 languages,
+5.76%), IBM Granite Speech 5.0 (Oct 21; 470M TurboCTC Apache-2.0, multilingual,
+5.60%; 2B 5.68%), Whisper large-v3 (7.44%). A November 2026 streaming survey
+put the best streaming entry 38th of 64 on the leaderboard
+(arXiv:2611.20064).
+
+**Streaming-native models are now genuinely good.** NVIDIA Nemotron 3.5 ASR
+Streaming 0.6B (cache-aware FastConformer-RNNT; 40 locales; 80 ms–1.12 s chunk
+settings; OpenMDW-1.1), NVIDIA Parakeet-Realtime-EOU-120M (English; 80–160 ms;
+emits an `<EOU>` token), Voxtral Mini 4B Realtime 2602 (Apache-2.0; 13
+languages; 80 ms–2.4 s delay; 4B), Kyutai STT 1B (EN/FR; ~0.5 s delay, pause
+prediction heads; CC-BY-4.0), plus Moonshine Streaming Tiny (English, tiny) and
+Qwen3-ASR's official streaming path (re-decodes accumulated audio with a
+fixed prefix; reported accuracy/latency caveats).
+
+**Two 2026 ideas blur the old dichotomy:**
+
+- **Decode Early, Verify Late (DEVL)** — arXiv:2611.20064 (Nari Labs, Nov 15
+  2026): keep partials from a full-context model as drafts; at commit, verify
+  the latest draft against the complete audio in one forward pass and roll
+  back to the longest correct prefix. Across five recognizers (Qwen3-ASR-1.7B,
+  Whisper large-v3/turbo, VibeVoice-ASR, Nemotron-3.5-Transcribe) finals are
+  95–100% byte-identical to offline decode, WER within 0.13 points, and
+  Qwen3-ASR-1.7B returns finals a median 22–26 ms after commit at up to 64
+  streams on one A100 (vs 78–115 ms without drafts), meeting a 100 ms p99
+  target at 64–80 streams. Partials are drafts; finals are offline-grade.
+- **Stable-prefix streaming** — Confucius4-R2T2 (arXiv:2611.06043, Nov 4
+  2026): post-train Qwen3-ASR-1.7B with Longest-Stable-Prefix targets on
+  1,500 h ZH/EN so it never revises emitted text, keeping the bidirectional
+  encoder; chunks 80 ms–2 s; open weights. It approaches full-context quality
+  on English/Chinese, but not fully across other languages (18-set cross-lingual
+  average: 8.40 at 160 ms vs 5.99 full-context; 7.23 at 2 s).
+
+**Turn-taking is moving into the model.** Parakeet Realtime EOU emits an
+explicit end-of-utterance token; "turn-aware streaming ASR"
+(arXiv:2609.04225, Sep 2026) trains a small LoRA adapter on Qwen3-ASR-0.6B in
+hours on one GPU to transcribe and detect end-of-turn from meaning; Kyutai's
+pause-prediction heads do similar work. Model-agnostic semantic turn detectors
+(Smart Turn v3) and transcript-based decision models remain the fallback and
+the place for policy.
+
+| Model | Size | Languages | Streaming approach | License | Fit / status |
 | --- | --- | --- | --- | --- | --- |
-| **Moonshine Streaming Tiny** | ~27–60M | English | Native incremental encoder | MIT (weights + tokenizer) | **In Loom now** (`hrx-library`); English-only; 40.96 s / 4 streams per request limits |
-| **NVIDIA Nemotron 3.5 ASR Streaming 0.6B** | 0.6B | 40 locales | Cache-aware FastConformer-RNNT; chunks 80 ms–1.12 s | OpenMDW-1.1 | Leading multilingual streaming candidate for a Loom port (~1.28 GB bf16) |
-| Voxtral Mini 4B Realtime 2602 | 4B | 13 | WS streaming, 80 ms–2.4 s delay | Apache-2.0 | Accurate but heavy (~16 GB VRAM cited) |
-| Qwen3-ASR 0.6B / 1.7B | 0.6B/1.7B | 52 | "Partial"/vLLM streaming that re-feeds accumulated audio | Apache-2.0 | Good multilingual accuracy; streaming is runtime-level, not cache-based |
-| Kyutai STT 1B | 1B | EN/FR | ~0.5 s delay; pause prediction heads | CC-BY-4.0 | Interesting if pause-prediction heads are exposed |
-| NVIDIA Parakeet TDT 0.6B v3 | 0.6B | 25 European | Chunked (NeMo) | CC-BY-4.0 | Batch-oriented; good accuracy baseline |
-| Parakeet Realtime EOU 120M | 120M | English | 80–160 ms; emits end-of-utterance token | NVIDIA license | English-only; small |
-| Whisper large-v3 / turbo | 1.5B / ~0.8B | 100+ | No (chunked batch) | MIT | Keep as finite-recordings baseline, not live path |
+| **Moonshine Streaming Tiny** | ~27–60M | English | Native incremental encoder | MIT | **In Loom now** (`hrx-library`); bring-up/bootstrap only; 40.96 s / 4 streams per request |
+| **Qwen3-ASR 1.7B / 0.6B** | 1.7B / 0.6B | 52 | Official streaming via toolkit/vLLM (re-decode, fixed prefix); strong offline | Apache-2.0 | Best target for a Loom port: offline quality 5.76%; same backbone as **Confucius4-R2T2** (stable-prefix streaming, open weights) |
+| **Cohere Transcribe 2 / Nano** | 2B / 450M | 14 | Offline/batch (leaderboard top: 4.97% / 5.77%) | Apache-2.0 | Quality-first final transcribe; port complexity TBD |
+| **IBM Granite Speech 5.0 470M TurboCTC / 2B** | 470M / 2B | multilingual (470M updated to multilingual) | CTC head; high-throughput/on-device | Apache-2.0 (NC variant differs) | Compact quality option (5.60% / 5.68%) |
+| **NVIDIA Nemotron 3.5 ASR Streaming 0.6B** | 0.6B | 40 locales | Cache-aware FastConformer-RNNT; 80 ms–1.12 s chunks | OpenMDW-1.1 | Leading multilingual native-streaming candidate |
+| **NVIDIA Parakeet-Realtime-EOU-120M** | 120M | English | 80–160 ms; emits `<EOU>` | NVIDIA license | Tiny low-latency + EOU signal; English |
+| Voxtral Mini 4B Realtime 2602 | 4B | 13 | Delay-trained streaming, 80 ms–2.4 s | Apache-2.0 | Accurate, heavy (~16 GB cited) |
+| Kyutai STT 1B | 1B | EN/FR | ~0.5 s delay; pause-prediction heads | CC-BY-4.0 | Good if pause heads exposed |
+| NVIDIA Parakeet TDT 0.6B v3 | 0.6B | 25 European | Chunked (NeMo) | CC-BY-4.0 | Batch baseline |
+| Nemotron-3.5-Transcribe-30B-A4B | 30B-A4B | 40 | Offline | OpenMDW-1.1 | Too large for the small machine; reference point |
+| Whisper large-v3 / turbo | 1.5B / ~0.8B | 100+ | No (chunked batch) | MIT | Finite-recordings baseline, not live path |
 
-Sources: <https://www.assemblyai.com/blog/top-open-source-stt-options-for-voice-applications>,
+**Design consequences (see the design doc §2.4, §4):** keep utterance-bounded
+streaming with pre-roll/finalize (old lesson still holds for the live path),
+but separate *draft partials* from *verified finals*. The recognizer interface
+should expose `partial` (revisable) and `final` (quality-tagged). Quality-first
+plan: Moonshine only for bring-up; target port is the Qwen3-ASR-1.7B family
+(one port gives Qwen3-ASR offline + Confucius4-R2T2 stable streaming), with
+Nemotron 3.5 Streaming 0.6B for multilingual native streaming and Cohere
+Transcribe 2 / Granite Speech 5.0 for batch finals. DEVL-grade exactness needs
+engine-level KV checkpoint/rollback (a Loom research item); the simple
+hub-side equivalent for a single-user hub is two-tier partials + batch final
+decode. EOU signals (EOU tokens, turn-aware adapters, acoustic/semantic turn
+models) feed the decision layer rather than hard-wiring a silence timer.
+
+Sources: <https://arxiv.org/html/2611.20064v1>,
+<https://arxiv.org/html/2611.06043v1>,
+<https://arxiv.org/abs/2609.04225>,
+<https://benchmarkalmanac.com/benchmarks/open-asr-leaderboard>,
+<https://cohere.com/blog/transcribe-2>,
+<https://huggingface.co/blog/ibm-granite/granite-speech-5>,
+<https://huggingface.co/nvidia/parakeet_realtime_eou_120m-v1>,
+<https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b>,
+<https://huggingface.co/mistralai/Voxtral-Mini-4B-Realtime-2602>,
+<https://www.assemblyai.com/blog/top-open-source-stt-options-for-voice-applications>,
 <https://speechmodelmatch.com/guides/best-local-stt-for-streaming>,
-<https://thundercompute.com/blog/best-open-source-speech-to-text-models>,
-<https://www.dograh.com/hub/blogs/open-source-stt-models>,
 <https://voice-ai-newsletter.krisp.ai/p/open-weight-voice-models-tracker>.
 
 ## 5. Streaming TTS candidates

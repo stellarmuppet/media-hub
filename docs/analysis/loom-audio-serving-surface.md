@@ -235,9 +235,23 @@ hosting concern (`moonshine-streaming-tiny/OVERVIEW.md`,
 | Per-utterance finite upload fallback | Works today | No provisional hypotheses; extra latency and admission; poor fit for model-driven turn-taking |
 
 Recommendation for the design: keep `loom-serve` as the model server; drive
-chat/TTS/decisions over existing HTTP profiles; add one narrowly scoped live
-recognition WebSocket endpoint to our fork; keep a finite-upload fallback
-behind the hub's model-client interface so the hub is testable before the fork
-change lands. The deterministic CPU fixtures in
+chat/TTS/decisions over existing HTTP profiles; keep a finite-upload fallback
+behind the hub's model-client interface. The deterministic CPU fixtures in
 `loom/src/loom/serve/fixture/{decision,recognition,speech}` can serve as
 conformance targets without GPU or learned weights.
+
+## Addendum (2026-12-24, after upstream WIP review)
+
+See [the upstream WIP inventory](loom-upstream-wip-inventory.md). The
+recommendation on gap 1 changes: upstream is actively building a native
+realtime voice-conversation WebSocket (`/v1/realtime`, closed draft #2056 being
+split into reviewable PRs) plus continuing/growable speech (draft stack
+#4234/#4240/#4230/#4241), and a continuing-text speech PR (#2132) that is
+currently design-blocked. Adding our own live recognition WebSocket to the
+fork would duplicate that protocol work. New call: define the hub's streaming
+recognizer adapter with a finite-upload fallback now, align the live path with
+upstream's realtime work when it lands (optionally spike against the preserved
+#2056 head ref), and keep the hub's own orchestration (decision models, agent
+bridge, audio plane, traces) independent of whether Loom exposes `/v1/realtime`.
+The speech side stays on current HTTP `/v1/audio/speech` + phrase chunking
+until upstream's ABI 3 / takes land.
