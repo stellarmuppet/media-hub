@@ -117,9 +117,16 @@ Sources: <https://hackernoon.com/20-best-open-source-ai-decision-models-you-can-
 > time-to-final at concurrency 1, plus turn-taking. That favors full-context
 > batch decode at utterance commit — plain decode of Qwen3-ASR-1.7B is ~78–115
 > ms median at one stream on an A100 without drafts — with streaming models
-> used only as cheap control sensors (EOU/address/barge-in). The
-> streaming/stable-prefix/DEVL material below is kept as context and for future
-> always-on or multi-user needs.
+> used only as cheap control sensors (EOU/address/barge-in). Half-streaming
+> (stream in, one final out) helps windowed-encoder speech-LLMs such as
+> Qwen3-ASR (cached encoder blocks + decoder KV) and native streaming models;
+> it does not help whole-clip encoders (Cohere, Whisper, Nemotron Transcribe).
+> Signal-based streaming observations (time-aligned probabilities) are likely
+> more valuable than text partials. See
+> [ASR options and latency](asr-options-and-latency.md) for the taxonomy and
+> W7900 / RX 9070 time-to-final estimates. The streaming/stable-prefix/DEVL
+> material below is kept as context and for future always-on or multi-user
+> needs.
 
 
 The old tension is still real, but 2026 has changed its shape: offline

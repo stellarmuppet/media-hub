@@ -3,7 +3,8 @@
 Status: **draft for review** (`sw-dt8`, 2026-12-24). Not yet locked in.
 Companion documents: [Loom serving surface analysis](../analysis/loom-audio-serving-surface.md),
 [Loom upstream WIP inventory](../analysis/loom-upstream-wip-inventory.md),
-[models and prior art survey](model-and-prior-survey.md).
+[models and prior art survey](model-and-prior-survey.md),
+[ASR options and latency estimates](asr-options-and-latency.md).
 
 ## 0. The one-page version
 
@@ -86,20 +87,32 @@ systems:
   A100 with no speculative drafts. Streaming ASR is optional; if used, a
   small streaming model is a *control sensor* (end-of-turn, barge-in, address
   detection) whose revisions are never user-visible and never sent to the LLM.
+  Half-streaming (stream audio in, single final out) only helps model families
+  whose encoder/decoder state can be cached during speech — windowed-encoder
+  speech-LLMs like Qwen3-ASR; details and candidates in
+  [ASR options and latency](asr-options-and-latency.md).
 - **Turn-taking is the latency budget.** End-of-turn detection (patient,
   semantic, context-aware), final decode, LLM first token, and the first TTS
   phrase dominate felt delay. Short quips, thinking pauses, and long quiet
   stretches need a partner-like `turn_complete` decision, not a fixed silence
-  timer.
+  timer. The metric to watch is time-to-final: last audio sample → final
+  transcript text.
+- **Signal-based observations are first-class.** The useful streaming output
+  is not text: time-aligned per-frame/segment probabilities (speech activity,
+  turn-yield, address/wake, barge-in type, audio events) drive segmentation
+  and routing. Loom's recognition `activity` events plus hub signal analyzers
+  feed an observation stream on the media timeline; decisions consume
+  observations and optional drafts, never needing a visible transcript.
+- **Sideband conversation (v0 assumption).** The user wears an earbud + mic
+  and keeps hearing the primary content; the companion is a point-to-point
+  sideband. Conversation is a long-lived session spanning the activity;
+  context is given verbally or injected as a typed turn (`turns.start` text,
+  the same path as agent-injected turns). v0 does not route, duck, or tap the
+  game/movie audio; content bus, ducking, and shared media context layer on
+  later without changing the primary modality.
 - **Everything is conveyed by audio.** Thinking/listening cues (if any) are
   earcons or voiced, not screens; errors and "what?" moments are handled
   verbally.
-- **Media-aware audio plane.** Game/movie audio is a content stream: TTS
-  overlays on top; content can be ducked during replies when routed through
-  the hub; and the content stream may later be tapped as optional context for
-  the LLM ("what did they just say?"). Microphone input stays isolated from
-  content audio, and movie dialogue is a speech-like distractor for VAD and
-  wake word.
 
 ### 1.2 Goals
 
@@ -148,7 +161,7 @@ is ours; upstream requires explicit permission).
 | Property | Target (local host, v0) |
 | --- | --- |
 | End-of-speech → first audio out (p50 / p95) | ≤ 500 ms / ≤ 900 ms with local models, recorded per turn |
-| End-of-speech → committed final transcript | ≤ 250 ms / ≤ 500 ms on host with the chosen full-context model at concurrency 1 |
+| Time-to-final (last audio sample → final transcript text) | ≤ 250 ms p50 / ≤ 500 ms p95 on W7900 with the chosen full-context model at concurrency 1 (to validate; RX 9070 by bench) |
 | Barge-in reaction (speech onset → output ducked) | ≤ 100 ms; full cancel ≤ 250 ms |
 | Partial transcripts | not user-visible; control-sensor revisions logged only for debugging |
 | Media distractions | wake/address/EOU robust to movie dialogue and game audio; tested with distractor fixtures |
@@ -309,9 +322,10 @@ captures from the chosen source node and plays to the chosen sink node; it
 never takes exclusive device ownership. For content it exports a virtual sink
 node (working name `media_hub.content`) so any application can play into the
 hub's content bus and therefore be ducked and mixed by the same envelopes.
-For gaming/co-watching the content stream may also be tapped (optionally
-transcribed) to give the companion context about what is being watched or
-played; the microphone path stays isolated from it.
+In the v0 sideband setup the game/movie audio is not routed through the hub
+(the user hears it directly and the companion mixes into the same earbud via
+PipeWire), so content routing, ducking, and content tapping are later layers;
+the microphone path stays isolated from content audio.
 PipeWire does graph mixing for external apps; media-hub does the mixing,
 ducking, and arbitration for streams it owns. Speaker surfaces that need
 acoustic echo cancellation start with PipeWire/WebRTC AEC (or device AEC);
@@ -380,7 +394,18 @@ hatch.
   limit are segmented at a stable point and decoded in parts. When upstream
   live realtime sessions exist (§3.4) they can replace the upload/adapter
   path for a direct-companion mode, but are not required for the primary use
-  cases.
+  cases. Cold upload gives a cold decode at commit; half-streaming
+  (stream-encoded blocks + cached decoder KV) needs a continuing-audio path
+  and is an optimization on top of this same interface
+  ([ASR options and latency](asr-options-and-latency.md)).
+- **Signals / observations** — time-aligned observations on the hub media
+  timeline (producer, model/version, metric, interval, value): speech
+  activity, turn-yield/EOU probability, address/wake score, barge-in type,
+  audio events (speech/music/etc.), optional prosody. Loom recognition
+  `activity` events are one producer (compound sources can emit transcripts
+  and activity together); the hub `signal` crate adds analyzer outputs; all
+  are logged/replayable and consumed by the decision layer. Draft text from a
+  tiny streaming recognizer is optional and only another observation.
 - **Decisions** — `POST /v1/systemone`: `state` plus named typed questions.
   The hub wraps this in named **decision templates** (stable question text and
   criteria, e.g. `turn_complete`, `intent_route`, `barge_in`,
@@ -634,7 +659,10 @@ Hub plan: do not add a competing live-audio wire protocol to our fork. For
 the primary voice-only use cases, utterance-level `/v1/audio/transcriptions`
 already fits the ASR path, and `/v1/chat/completions` + phrase-chunked
 `/v1/audio/speech` cover chat and speech; no live audio transport is required
-for v0. The hub's recognizer and speech clients stay transport-agnostic: the
+for v0. The one thing a continuing transport would add is half-streaming
+(cached encoder/KV state during speech, single final at commit); upstream's
+realtime/continuing recognition work is the path to it, and it is an
+optimization, not a blocker. The hub's recognizer and speech clients stay transport-agnostic: the
 M2 bring-up uses existing HTTP profiles with Loom CPU fixtures, optional
 control-sensor streaming (a tiny model during speech) can be added behind the
 same adapter, and any optional spike against the preserved #2056 head ref is
@@ -665,10 +693,12 @@ than assumed.
 ## 4. Models
 
 Selection criteria: **output quality first** (within the machine's budget),
-then streaming behavior and latency, license compatibility, fit to Loom's
+then time-to-final at concurrency 1, license compatibility, fit to Loom's
 execution model and portability targets, language coverage, and active
 maintenance. Candidate details, numbers, and sources are in the
-[survey](model-and-prior-survey.md).
+[survey](model-and-prior-survey.md); half-streaming taxonomy, turn-budget
+allocation, and W7900 / RX 9070 TTFS guesstimates are in
+[ASR options and latency](asr-options-and-latency.md).
 
 **v0 defaults (on this host, GPU 1) and quality-first targets:**
 
@@ -746,8 +776,9 @@ locks this design):
   (stage latency marks, decision evidence present).
 - Live smoke tests on the VOID headset + GPU 1 (tone, capture, PTT turn,
   barge-in) with results noted in `docs/`.
-- Latency benchmark (`media-hub bench`) with p50/p95 per stage checked against
-  §1.4 targets.
+- Latency benchmark (`media-hub bench`, `models bench asr`) with p50/p95 per
+  stage — especially time-to-final per ASR model on both GPUs — checked
+  against §1.4 targets.
 
 **Risks and mitigations**
 
@@ -797,9 +828,11 @@ locks this design):
     alongside chat + TTS — Qwen3-ASR-1.7B, Cohere Transcribe 2 / Nano, Granite
     Speech 5.0 470M/2B, or a larger offline model? Which languages must v1
     cover beyond English?
-12. **Media context.** Should the hub tap the game/movie audio (via the
-    content bus or the output monitor) to give the companion context about
-    what is being watched/played — e.g. dialogue transcripts or a rolling
-    summary for "who is that?" / "what did she say?" — and under what privacy
-    and routing defaults? This is central to the co-watching use case and
-    optional for gaming.
+12. **Media context (deferred by v0 assumption).** v0 is a sideband
+    earbud+mic conversation with the primary content outside the hub: no
+    content tap, ducking, or shared watching context. The content bus/tap
+    seam stays for later; revisit when layering shared context.
+13. **TTFS budget.** Is ≤ 250 ms p50 / ≤ 500 ms p95 from last speech sample
+    to final transcript on W7900 the right allocation (see
+    [ASR options and latency](asr-options-and-latency.md)), or should
+    recognition get a larger share of the turn budget?
