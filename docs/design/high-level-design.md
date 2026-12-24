@@ -26,7 +26,7 @@ of Pipecat, LiveKit, Wyoming, GStreamer, and friends: it is one Rust codebase
                                 RPC (Unix socket) ◄── media-hub CLI (§ human + agent interface)
 ```
 
-The voice path is a **cascade**: wake/PTT → streaming ASR → decision models →
+The voice path is a **cascade**: wake/PTT → utterance ASR (full-context decode at commit) → decision models →
 companion LLM or agent session → streaming TTS → output mixer, with
 generation-tagged output so barge-in cancels speech without losing
 conversational or agent state. Every decision, transcript revision, audio
@@ -46,6 +46,7 @@ Proposed decisions to review:
 | D8 | Event log + traces + replay from step 1; isolated debug CLIs per subsystem | Logging-only; add observability later |
 | D9 | Surfaces: local PipeWire in v0; WebSocket surface protocol for remote/discrete devices; WebRTC later | Wyoming compatibility; WebRTC from day one |
 | D10 | Media/AV is deferred but stream kinds, surface capabilities, and routing are typed so video/capture can be added later | Design only for audio |
+| D11 | Utterance-level, full-context (bidirectional) ASR at commit is the transcript of record; dictation metrics are not goals; a streaming model, if used, is only a control sensor for turn-taking/address/barge-in | Streaming ASR with stable user-visible partials (dictation/caption style) |
 
 ## 1. Scope
 
@@ -62,6 +63,44 @@ Modern open models and a unified, hackable codebase are required; models run
 in Loom for portability to a smaller machine with RDNA3 and Vulkan/SPIR-V.
 Existing open voice-agent stacks are priors, not building blocks.
 
+**Primary use cases (voice-only companionship, v0):**
+
+1. **Game companion.** The user plays a game and chats with the companion by
+   voice — questions, notes, help, encouragement — without looking at a chat
+   window or breaking immersion. Turns are utterance-level and interleaved
+   with an activity that is already producing audio.
+2. **Co-watching / movie shit-talking.** The user watches old movies and talks
+   back to them; the companion reacts, jokes, or answers "who is that?" /
+   "what did she say?". No screen attention is available; the user may be
+   quiet for long stretches, then fire short quips.
+
+What follows from this — it changes the ASR design relative to dictation
+systems:
+
+- **No dictation metrics.** Nobody watches partial transcripts. Hypothesis
+  stability, flicker, and intra-utterance visual feedback do not matter and
+  are not optimized. The transcript of record is produced at utterance end
+  by the best full-context (bidirectional) model that fits the latency budget
+  at concurrency 1. Plain batch decode at commit is fast enough for one user:
+  Qwen3-ASR-1.7B takes ~80–115 ms median time-to-final at one stream on an
+  A100 with no speculative drafts. Streaming ASR is optional; if used, a
+  small streaming model is a *control sensor* (end-of-turn, barge-in, address
+  detection) whose revisions are never user-visible and never sent to the LLM.
+- **Turn-taking is the latency budget.** End-of-turn detection (patient,
+  semantic, context-aware), final decode, LLM first token, and the first TTS
+  phrase dominate felt delay. Short quips, thinking pauses, and long quiet
+  stretches need a partner-like `turn_complete` decision, not a fixed silence
+  timer.
+- **Everything is conveyed by audio.** Thinking/listening cues (if any) are
+  earcons or voiced, not screens; errors and "what?" moments are handled
+  verbally.
+- **Media-aware audio plane.** Game/movie audio is a content stream: TTS
+  overlays on top; content can be ducked during replies when routed through
+  the hub; and the content stream may later be tapped as optional context for
+  the LLM ("what did they just say?"). Microphone input stays isolated from
+  content audio, and movie dialogue is a speech-like distractor for VAD and
+  wake word.
+
 ### 1.2 Goals
 
 **v0 — first usable local companion (single host, local headset).**
@@ -70,9 +109,10 @@ Existing open voice-agent stacks are priors, not building blocks.
    graph, manage gain/ducking, tap/record/play streams, all inspectable and
    controllable from CLI/RPC.
 2. Model plane: discover and use `loom-serve` deployments by role; stream chat
-   tokens; stream TTS PCM; stream live ASR (with the fork bridge); evaluate
+   tokens; stream TTS PCM; utterance-level full-context ASR at commit; evaluate
    typed decisions.
-3. Turn loop: push-to-talk and conversation window; streaming transcript;
+3. Turn loop: push-to-talk and conversation window; utterance capture with
+   pre-roll; model-driven end-of-turn; full-context final transcript;
    companion LLM conversation with retained history; streamed speech reply;
    barge-in; interruption-aware history.
 4. Signal layer: VAD and denoise on the interaction input; wake word and
@@ -99,16 +139,19 @@ Existing open voice-agent stacks are priors, not building blocks.
 A/V and screen capture (seams only), telephony/SIP, mobile/car apps,
 smart-home integrations, multi-user/room diarization, speaker identity or
 voice biometrics, music library management, model training/fine-tuning,
-Windows/macOS hosts, cloud-only services, and changes anywhere in
-`ROCm/*` (our fork is ours; upstream requires explicit permission).
+Windows/macOS hosts, cloud-only services, dictation/caption UX (partial
+transcript display or stability), and changes anywhere in `ROCm/*` (our fork
+is ours; upstream requires explicit permission).
 
 ### 1.4 Quality targets
 
 | Property | Target (local host, v0) |
 | --- | --- |
 | End-of-speech → first audio out (p50 / p95) | ≤ 500 ms / ≤ 900 ms with local models, recorded per turn |
+| End-of-speech → committed final transcript | ≤ 250 ms / ≤ 500 ms on host with the chosen full-context model at concurrency 1 |
 | Barge-in reaction (speech onset → output ducked) | ≤ 100 ms; full cancel ≤ 250 ms |
-| Streaming partial transcript cadence | visible while speaking; revisions logged |
+| Partial transcripts | not user-visible; control-sensor revisions logged only for debugging |
+| Media distractions | wake/address/EOU robust to movie dialogue and game audio; tested with distractor fixtures |
 | Audio callback safety | no allocation, locks, or I/O in real-time audio callbacks |
 | Losslessness | no dropped turns; audio/transcript/decision evidence for every turn; replay reproduces decisions |
 | Portability | ML only via Loom; host audio Linux/PipeWire; no CUDA/ROCm SDK dependency; Vulkan-spike documented |
@@ -266,6 +309,9 @@ captures from the chosen source node and plays to the chosen sink node; it
 never takes exclusive device ownership. For content it exports a virtual sink
 node (working name `media_hub.content`) so any application can play into the
 hub's content bus and therefore be ducked and mixed by the same envelopes.
+For gaming/co-watching the content stream may also be tapped (optionally
+transcribed) to give the companion context about what is being watched or
+played; the microphone path stays isolated from it.
 PipeWire does graph mixing for external apps; media-hub does the mixing,
 ducking, and arbitration for streams it owns. Speaker surfaces that need
 acoustic echo cancellation start with PipeWire/WebRTC AEC (or device AEC);
@@ -321,21 +367,20 @@ hatch.
   draft speech stack (ABI 3, growable context, ordered voices, persistent
   "takes"; see the WIP inventory) will later enable multi-voice dialogue and
   saved voices/performances; it is not a v0 dependency.
-- **Streaming ASR** — a `StreamingRecognizer` consumes 16 kHz mono F32 and
-  emits typed events: `partial`/`transcript` revisions (segment id, revision,
-  text) and a committed `final`, plus optional `activity` (start, end,
-  probability) and model EOU signals. Only the `final` feeds the LLM/agent;
-  partials drive live indicators and turn decisions. The live transport aligns
-  with upstream's realtime/speech work (§3.4) — an upstream `/v1/realtime`
-  session or continuing recognition stream when available — with
-  `/v1/audio/transcriptions` (utterance end) as the working fallback.
-  Per-utterance streams are opened with pre-roll and closed with explicit
-  finish; an utterance hitting a package limit is force-committed and
-  continued. **Quality tiers**: the hub keeps the utterance audio and records
-  whether the final came from a streaming model or a full-context verify pass;
-  when a high-quality batch/offline model is configured, the final may be
-  re-decoded with it (the DEVL / late-verify idea; exactness-grade engine
-  support is a later Loom item).
+- **ASR (utterance-level, full-context)** — the hub buffers the utterance
+  (pre-roll + VAD speech boundaries); at commit it sends the complete
+  utterance to the best quality model via `POST /v1/audio/transcriptions`
+  (raw PCM or WAV, optional `language`/`prompt` hints). This bidirectional
+  decode is the transcript of record; the hub keeps the utterance audio in the
+  turn trace. There is no user-visible partial transcript and no
+  dictation-stability requirement. A small streaming model (e.g. Moonshine
+  Streaming Tiny as a *control sensor*) may optionally run during speech to
+  feed `turn_complete`, address, and barge-in decisions with draft text; its
+  revisions are logged but never sent to the LLM. Utterances hitting a model
+  limit are segmented at a stable point and decoded in parts. When upstream
+  live realtime sessions exist (§3.4) they can replace the upload/adapter
+  path for a direct-companion mode, but are not required for the primary use
+  cases.
 - **Decisions** — `POST /v1/systemone`: `state` plus named typed questions.
   The hub wraps this in named **decision templates** (stable question text and
   criteria, e.g. `turn_complete`, `intent_route`, `barge_in`,
@@ -352,8 +397,9 @@ A session is created when a surface activates (wake word, PTT, or injected
 text turn) and ends after an idle window or explicit close. States per session:
 
 - `idle` — no active dialogue; surfaces may be asleep (wake word/PTT armed).
-- `listening` — capturing an utterance for the hub; streaming ASR; partial
-  transcripts logged and optionally shown on surfaces.
+- `listening` — capturing an utterance for the hub (pre-roll + utterance
+  buffer); optional control-sensor draft text for end-of-turn/address
+  decisions; no user-visible partial transcript.
 - `deliberating` — candidate end of utterance; decision models judge
   `turn_complete`; commit, extend, or time out.
 - `responding` — reply text streaming (companion/agent) and/or TTS playing;
@@ -363,8 +409,9 @@ text turn) and ends after an idle window or explicit close. States per session:
 Agent work is **not** a controller state: submissions run asynchronously in
 their sessions; their events may propose an announcement (policy: `should_announce`).
 
-**Turn record** (stored in the event log): `turn_id`; utterances with all
-ASR revisions and final text; activation source; decisions with evidence;
+**Turn record** (stored in the event log): `turn_id`; utterance audio reference
+or checksum, final full-context transcript, optional control-sensor drafts;
+activation source; decisions with evidence;
 response text chunks; TTS phrases with per-phrase state (`queued`, `playing`,
 `completed`, `cut`); timing marks; terminal state (`completed`, `interrupted`,
 `failed`, `cancelled`). If barge-in cuts a phrase, the turn records the spoken
@@ -376,7 +423,8 @@ text. The conversation history keeps the actually-spoken text with a marker
 
 | Trigger | Question | Type | Consumer / fallback |
 | --- | --- | --- | --- |
-| End of speech candidate (VAD silence or PTT release) | `turn_complete`: "Has the speaker finished their turn?" | noul | p ≥ high → commit; low ≤ p < high → wait up to T; then commit or ask again on more audio/transcript; hard max timeout commits. Fallback: VAD silence timer. |
+| End of speech candidate (VAD silence or PTT release) | `turn_complete`: "Has the speaker finished their turn?" over the transcript tail + recent conversation + whether media is playing / assistant is busy | noul | p ≥ high → commit; low ≤ p < high → wait up to T (patient for thinking pauses, decisive after a finished question/quip); then commit or ask again on more audio/text; hard max timeout commits. Fallback: VAD silence timer. |
+| Always-on speech candidate (no PTT/wake word) | `addressed_to_hub`: "Is this utterance addressed to the companion rather than background/media speech or a side comment?" | noul | Gates whether speech opens/continues a turn; fallback: require wake word or PTT. |
 | Speech detected while speaking | `barge_in`: `interrupt` / `backchannel` / `noise` | choice | First duck response −6 dB quickly on any speech onset; if `interrupt`, cancel generation and listen; if `backchannel`, restore and keep speaking; `noise`, restore. Fallback: cancel on speech energy + ASR words. |
 | Committed user turn | `intent_route`: `answer` / `agent` / `audio_control` / `stop` / `ignore` | choice | Route to companion LLM, agent bridge, audio plane command, or drop. Fallback: `answer`. |
 | Before privileged action or agent submission | `needs_confirmation` | noul | Policy layer requires explicit confirmation; voice-only "yes" is not an authenticator (§2.6). |
@@ -582,16 +630,19 @@ Upstream is building the live voice surface itself (details in
   and HTTP save/replay of voice references and performances.
 - **#2132** continuing-text speech is design-blocked; do not depend on it.
 
-Hub plan: do not add a competing live-audio wire protocol to our fork. The
-hub's `StreamingRecognizer` and speech clients stay transport-agnostic; the
-M2 bring-up uses existing HTTP profiles with the finite-upload fallback and
-Loom CPU fixtures, and can optionally spike (read-only) against the preserved
-#2056 head ref to validate event semantics. When upstream lands live
-recognition or realtime sessions, one adapter speaks it. The hub's turn
-controller, decision models, agent bridge, audio plane and traces remain
-hub-owned whether or not Loom's realtime endpoint is used. TTS continues with
-phrase-chunked `/v1/audio/speech` requests; incremental text into speech waits
-for an approved upstream design.
+Hub plan: do not add a competing live-audio wire protocol to our fork. For
+the primary voice-only use cases, utterance-level `/v1/audio/transcriptions`
+already fits the ASR path, and `/v1/chat/completions` + phrase-chunked
+`/v1/audio/speech` cover chat and speech; no live audio transport is required
+for v0. The hub's recognizer and speech clients stay transport-agnostic: the
+M2 bring-up uses existing HTTP profiles with Loom CPU fixtures, optional
+control-sensor streaming (a tiny model during speech) can be added behind the
+same adapter, and any optional spike against the preserved #2056 head ref is
+read-only. When upstream lands live recognition or realtime sessions, one
+adapter speaks it. The hub's turn controller, decision models, agent bridge,
+audio plane and traces remain hub-owned whether or not Loom's realtime
+endpoint is used. TTS continues with phrase-chunked `/v1/audio/speech`
+requests; incremental text into speech waits for an approved upstream design.
 
 ### 3.5 Agent bridge protocol boundary
 
@@ -623,7 +674,7 @@ maintenance. Candidate details, numbers, and sources are in the
 
 | Role | v0 bring-up | Quality target / next port | Caveats |
 | --- | --- | --- | --- |
-| ASR (partials + final) | **Moonshine Streaming Tiny** (only recognition package in `hrx-library` today; AMDGPU; adapter with finite fallback) | **Qwen3-ASR-1.7B family** (Apache-2.0, 52 languages, 5.76% avg English WER): Qwen3-ASR for offline finals, Confucius4-R2T2 checkpoint for stable-prefix streaming; **Nemotron 3.5 ASR Streaming 0.6B** (40 locales) for native streaming; **Cohere Transcribe 2 / Granite Speech 5.0 470M** as batch-final candidates | Moonshine: English only, ≤ 40.96 s per stream, no diarization/alignment — bootstrap only. Finals follow the verified-final tier (§2.4) |
+| ASR (transcript of record, utterance-level) | **Moonshine Streaming Tiny** via `/v1/audio/transcriptions` for bring-up (the only recognition package in `hrx-library` today) | **Full-context batch model, quality first:** Qwen3-ASR-1.7B (Apache-2.0, 52 languages, 5.76% avg English WER; ~80–115 ms median decode at one stream on A100, no drafts); **Cohere Transcribe 2 / Nano** (Apache-2.0, 14 languages, 4.97% / 5.77% claimed); **Granite Speech 5.0 470M TurboCTC / 2B** (5.60% / 5.68%; 470M is compact) | No partial transcript; streaming models only as optional control sensors (§2.4). Choose the best-quality model whose single-utterance time-to-final fits §1.4 on the target hardware; Nemotron 3.5 Transcribe 30B-A4B only if budget allows |
 | TTS | **Pocket TTS** (existing Loom package; `/v1/audio/speech` per phrase; voice upload) | Qwen3-TTS (Apache-2.0, 10 languages, cloning), Kokoro/Supertonic as light alternatives; upstream ABI 3 + takes for multi-voice/persistent voices when landed | English stock voices (alba/marius/anna); 4 rows; 4,096 input tokens; speed 1 |
 | Chat / companion brain | Loom chat deployment bound to the `chat` role | Same; pick per machine budget | `/v1/chat/completions` SSE, full history; Qwen3.8-Flash-Next / 27B in library today; loom-fun has smaller packages |
 | Decisions | SystemOne profile via `/v1/systemone`; deterministic thresholds until a model port lands | Laya-class decision model (421M ModernBERT, Apache-2.0) or similar; port to Loom | No learned decision package in `hrx-library` yet |
@@ -637,9 +688,10 @@ maintenance. Candidate details, numbers, and sources are in the
 [WIP inventory](../analysis/loom-upstream-wip-inventory.md) for what upstream
 is already doing:
 
-- G1 live audio over the network: **align with upstream** `/v1/realtime` /
-  continuing recognition work; hub adapter + finite fallback now, optional
-  spike against the #2056 head ref; no own wire protocol.
+- G1 live audio over the network: **not required for the primary use case**
+  (utterance upload at commit via `/v1/audio/transcriptions` works today).
+  Optional control-sensor streaming / direct realtime mode aligns with
+  upstream `/v1/realtime` / continuing recognition work; no own wire protocol.
 - G2 incremental text into speech: upstream design-blocked (#2132); hub uses
   phrase-chunked HTTP TTS and revisits only if upstream approves.
 - G3 utility model packages: VAD/activity, wake word, audio turn classifier
@@ -670,8 +722,8 @@ locks this design):
 | --- | --- | --- | --- |
 | **M0 Foundations** | Cargo workspace; protocol types; config; RPC server/client; CLI skeleton; event log + trace skeleton; `serve` loop; `doctor`; CI script | `media-hub serve` + `rpc system.status` roundtrip over Unix socket; protocol serde tests; `doctor` reports missing Loom/socket cleanly; simulated backend compiles | — |
 | **M1 Audio plane** | `audio` graph/mixer/envelopes/arbitration/timeline; PipeWire backend; virtual content sink; taps/record/play; `audio.*` CLI | Golden tests for fade/duck envelopes and mixer; on VOID headset: live tone playback, 10 s mic capture, duck demo, tap recording; `audio graph --json` stable | M0 |
-| **M2 Model plane + live bridge** | Install `hrx-loom` SDK + fetch models (cache); hub `models` clients (HTTP profiles SSE/PCM/voices/transcriptions/systemone), role registry, fakes; finite-upload recognizer fallback + deterministic Loom fixtures; optional spike against upstream #2056 head ref; `asr listen`, `tts say`, `models status` | Client conformance against Loom CPU fixtures; finite transcription + phrase TTS against fixture/Loom GPU; first-audio/RTF timings recorded; failure-mode tests; upstream live path tracked in the WIP inventory (no fork endpoint required) | M0; parallel with M1 |
-| **M3 Turn loop v0** | PTT + turn controller; pre-roll + streaming ASR per utterance; VAD/silence commit + timeout; chat SSE; phrase chunker; TTS streaming; barge-in generations; conversation state; trace + replay | Scripted e2e: fixture audio → hub (sim audio backend) → Loom fixture servers passes in CI; live PTT conversation with local models; barge-in cuts audio and next turn's prompt contains spoken prefix; `trace last` shows stage timings | M1, M2 |
+| **M2 Model plane + live bridge** | Install `hrx-loom` SDK + fetch models (cache); hub `models` clients (HTTP profiles SSE/PCM/voices/transcriptions/systemone), role registry, fakes; utterance-upload recognizer + deterministic Loom fixtures; optional control-sensor streaming and optional spike against upstream #2056 head ref; `asr listen`, `tts say`, `models status` | Client conformance against Loom CPU fixtures; finite transcription + phrase TTS against fixture/Loom GPU; time-to-final / first-audio / RTF timings recorded; failure-mode tests; upstream live path tracked in the WIP inventory (no fork endpoint required) | M0; parallel with M1 |
+| **M3 Turn loop v0** | PTT + turn controller; pre-roll + utterance buffer; VAD/EOU commit + timeout; full-context transcription at commit; chat SSE; phrase chunker; TTS streaming; barge-in generations; conversation state; trace + replay | Scripted e2e: fixture audio → hub (sim audio backend) → Loom fixture servers passes in CI; live PTT conversation with local models; barge-in cuts audio and next turn's prompt contains spoken prefix; `trace last` shows stage timings | M1, M2 |
 | **M4 Decisions + always-on** | SystemOne wrapper + template/threshold config; port a decision model package to Loom; Smart Turn v3 and/or text EOU; VAD/activity model; wake word in Loom; RNNoise; `decide`, `monitor`, `signal analyze` | Wake word starts session; EOU decision logged with probabilities and beats fixed timeout on fixtures; backchannel vs interrupt fixtures; denoise toggle changes ASR input (A/B logged); decision fallbacks tested | M3 |
 | **M5 Agents + content routing** | `AgentSession` trait + companion session + one external adapter; submissions, status, announcements; content bus virtual sink; duck rules for content vs response/sfx; SFX assets; `agents.*` CLI | Voice "ask <agent> …" creates session and acknowledges; completion announcement queued/announced by policy; music through `media_hub.content` ducks −12 dB during response and restores; cancel/timeout tests | M3 |
 | **M6 Surfaces + portability + quality models** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; first ASR quality port (Qwen3-ASR family / Confucius4-R2T2 or Nemotron 3.5 Streaming) with verify-late final comparison; model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; Vulkan smoke of ASR/TTS packages documented; WER/latency comparison (Moonshine vs quality target) recorded; clean-machine deployment runbook | M4, M5 |
@@ -685,6 +737,10 @@ locks this design):
   (`fixture/speech`, `fixture/recognition`, `fixture/decision`) so CI needs no
   GPU or weights; the same client code hits learned packages on GPU 1.
 - Fake model server for timeouts, disconnects, malformed events, slow readers.
+- Media-distractor fixtures (movie dialogue, game audio under the mic) for
+  wake word/address/EOU robustness; patience fixtures (long thinking pauses
+  mid-utterance, quiet stretches, rapid short quips); latency budget measured
+  end-of-speech → final transcript → first LLM token → first audio out.
 - End-to-end scripted sessions with recorded WAV fixtures and the simulated
   audio backend; golden replay of decision outcomes; trace assertions
   (stage latency marks, decision evidence present).
@@ -737,7 +793,13 @@ locks this design):
     for any changed decisions, and split §5 milestones into beads with
     dependencies.
 11. **ASR quality budget.** For the smaller machine (specs still unknown):
-    can we afford a 1.7B-class ASR (Qwen3-ASR family) alongside chat + TTS and
-    a verify-late final, or do we size ASR to a 0.6B-class streaming model
-    (Nemotron 3.5 / Granite 470M) and use the larger model only on this host?
-    Which languages must v1 cover beyond English?
+    which full-context model's single-utterance time-to-final fits §1.4
+    alongside chat + TTS — Qwen3-ASR-1.7B, Cohere Transcribe 2 / Nano, Granite
+    Speech 5.0 470M/2B, or a larger offline model? Which languages must v1
+    cover beyond English?
+12. **Media context.** Should the hub tap the game/movie audio (via the
+    content bus or the output monitor) to give the companion context about
+    what is being watched/played — e.g. dialogue transcripts or a rolling
+    summary for "who is that?" / "what did she say?" — and under what privacy
+    and routing defaults? This is central to the co-watching use case and
+    optional for gaming.

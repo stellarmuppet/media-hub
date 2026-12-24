@@ -110,6 +110,18 @@ Sources: <https://hackernoon.com/20-best-open-source-ai-decision-models-you-can-
 
 ## 4. Streaming ASR and the utterance-vs-streaming question (updated 2026-12-24)
 
+> **Use-case note (2026-12-24):** media-hub's primary use cases are voice-only
+> companionship while gaming or watching movies: utterance-level turns, nobody
+> reading transcripts. Dictation metrics (partial stability, flicker, revision
+> cadence) do not matter; what matters is final-transcript quality and
+> time-to-final at concurrency 1, plus turn-taking. That favors full-context
+> batch decode at utterance commit — plain decode of Qwen3-ASR-1.7B is ~78–115
+> ms median at one stream on an A100 without drafts — with streaming models
+> used only as cheap control sensors (EOU/address/barge-in). The
+> streaming/stable-prefix/DEVL material below is kept as context and for future
+> always-on or multi-user needs.
+
+
 The old tension is still real, but 2026 has changed its shape: offline
 (full-utterance, bidirectional) models still own accuracy, while streaming has
 split into several practical approaches, including ways to get offline-grade
