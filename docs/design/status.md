@@ -67,26 +67,52 @@ Locked / decided for v0:
   - `sw-fr2.2` M1 Audio plane — **closed 2026-12-25** (`audio` DSP/graph/
     engine + `audio-pipewire` backend + `audio.*` RPC/CLI, golden envelope/
     duck/mixer tests, RT zero-alloc test; live PipeWire check recorded in
-    `docs/implementation-notes.md`, including the follow-up with the headset
-    powered on: non-silent mic capture peak -64.7 dBFS / RMS -81.9 dBFS quiet
-    floor, monitor live, tone playback 2 s, duck -12 dB).
+    `docs/implementation-notes.md`). Follow-ups landed:
+    - `c8ccd91` fix content-sink chopping/static: 80 ms content prebuffer
+      (8 quanta; PipeWire delivers ~2048-frame bursts), playback ring 16
+      quanta with 4-quanta top-up target, `counters.playback_underruns`
+      exposed (0 live); golden test for chunk mismatch.
+    - `fa83815` docs: VOID headset checks with headset on — non-silent mic
+      capture (peak -7.12 dBFS speech, floor ~-85 dBFS), 16 s voice loopback
+      via `tts.response` (`playback_underruns 0`), user confirmed clean;
+      duck demo re-verified (content tap -15.1 -> -27.1 dBFS steady).
   - `sw-fr2.3` M2 Model plane + live bridge (ready now)
   - `sw-fr2.4` M3 Turn loop v0 (after M2; M1 done)
   - `sw-fr2.5` M4 Decisions + always-on (after M3)
   - `sw-fr2.6` M5 Agents + content routing (after M3)
   - `sw-fr2.7` M6 Surfaces + portability + quality models (after M4, M5)
 - **Epic `sw-gra` — ASR ladder model ports**:
-  - wave 1 (ordered, porting agent working; `.1` closed, `.2` in progress):
-    `sw-gra.1` intake/contract/scaffold → `.2` audio frontend+encoder+projector
-    → `.3` decoder+tokenizer+recognition ABI → `.4` validation/bench/docs →
-    `.5` media-hub handoff.
-  - wave 2 (`sw-gra.6`–`.10`, blocked on `sw-gra.5`): Granite Speech 5.0 470M
-    TurboCTC, Cohere Transcribe 2 family, Nemotron 3.5 ASR Streaming 0.6B,
-    Qwen3-ASR family follow-ons (0.6B/Confucius4-R2T2/ForcedAligner),
-    Parakeet-Realtime-EOU-120M.
+  - **wave 1 complete (2026-12-25)**: `sw-gra.1`–`.5` all closed by `port1`.
+    Package repo `sources/qwen3-asr-loom` local `main` @ `b8813a0` (code
+    `76865c2`, validation `db947e2`, offline-fetch `91f867a`, handoff
+    checklist `b8813a0`); **push left to human** (GitHub read-only policy;
+    remote `stellarmuppet/qwen3-asr-loom`; no upstream writes). Checkpoint
+    `Qwen/Qwen3-ASR-1.7B@7278e1e7` archived read-only under
+    `/archive/checkpoints/huggingface/Qwen/Qwen3-ASR-1.7B/7278e1e7…/`;
+    tokenizer `Qwen/Qwen3-ASR-1.7B-hf@bcd2b5b7`.
+    Serving: GPU `loom-serve --device=amdgpu://1 --pool_backing=elastic
+    --memory_bytes=8gib --workers=8 --model=model.json --preset=default
+    --listen=127.0.0.1:18080`; CPU `--device=task --pool_backing=fixed
+    --workers=8 --model=model.json --preset=cpu --listen=127.0.0.1:18082`.
+    Recognition ABI 1 `/v1/audio/transcriptions` (WAV/raw PCM, 30 s /
+    480000-frame max, language/prompt options); `/v1/models` reports
+    recognition v1. Numbers: weighted WER **0.0323** (GPU=CPU); GPU TTFS
+    p50 **214.9 / 1071.8 / 2455.8 ms** for 2/8/20 s (cold 524.5 / 1078.5 /
+    2439 ms), RTF 0.107/0.134/0.123; CPU RTF 4.70/5.03/4.22; GPU pool peak
+    4.17 GiB (params 4.08 GB + 266 MiB workspace). Limits: 30 s max, cold
+    full-context decode (no half-streaming), BF16 near-tie token caveat vs
+    F32 reference, x86:scalar compiler gap, task sanitizer unsupported.
+    Handoff details in `sw-gra.5` comment + package
+    `docs/porting-notes.md`/`README.md`; provenance in workspace
+    `docs/setup.md`/`workspace.toml` (porting-agent dirty files).
+  - **wave 2 ready now (`sw-gra.6`–`.10`, unassigned; split across tandem
+    agents, one repo per port, follow the model-implementation guide)**:
+    `.6` Granite Speech 5.0 470M TurboCTC, `.7` Cohere Transcribe 2 family,
+    `.8` Nemotron 3.5 ASR Streaming 0.6B, `.9` Qwen3-ASR follow-ons
+    (0.6B/Confucius4-R2T2/ForcedAligner), `.10` Parakeet-Realtime-EOU-120M.
   - Goal prompt: [`docs/goals/qwen3-asr-1.7b-port.md`](../goals/qwen3-asr-1.7b-port.md).
-  - Do not edit the porting agent's beads/checkout (`sources/qwen3-asr-loom`)
-    while it works; coordinate via bead comments.
+  - Do not edit `sources/qwen3-asr-loom` (owned by `port1`; human still
+    needs to push it).
 - **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
@@ -116,24 +142,25 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-1. M1 (`sw-fr2.2`) landed/closed. M2 (`sw-fr2.3`) is ready — assign/claim
-   next (Loom HTTP clients, role registry, fake server, fixtures, `models.*`
-   CLI). After M2, M3 (`sw-fr2.4`) unblocks (PTT turn loop using the audio
-   plane's engine streams/taps/pre-roll).
-2. VOID headset M1 follow-up done with headset powered on (2026-12-25):
-   capture/tap/monitor non-silent (quiet floor; speech-level test while
-   speaking still optional), tone playback and duck re-check verified.
-3. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
-   become ready — assign to tandem agents (one repo per port, guide-mandated).
-4. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting
-   agent's checkpoint intake.
+1. **M2 (`sw-fr2.3`) is ready** (P1) — Loom HTTP clients (chat SSE, speech
+   PCM, voices, finite transcriptions, systemone, `/v1/models` discovery,
+   role registry, fake server), deterministic Loom fixtures, `models.*` CLI,
+   utterance-upload recognizer, optional control-sensor streaming/#2056
+   spike. After M2, M3 (`sw-fr2.4`) unblocks. The Qwen3-ASR-1.7B package is
+   now available for the M2 live/GPU Loom tests (serving commands above;
+   ask human to push `sources/qwen3-asr-loom` to attach remote).
+2. **Wave-2 ASR ports ready** (`sw-gra.6`–`.10`): assign to tandem agents
+   (one repo per port; reuse wave-1 package as template; validate gfx11 +
+   CPU per guide §11; no upstream writes; weights stay in /archive).
+3. Advance `sw-4fe` (archive/provenance workflow) — wave-1 checkpoint was
+   archived/verified in practice; capture lessons + workflow.
+4. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
+   "muppet", TTS candidate) — file beads/agents following the
+   model-implementation guide when reached.
 5. Before any Loom upgrade/fork serving change: refresh
    `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
    #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
    blocked); engine A stays `loom-serve` HTTP for v0.
-6. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
-   "muppet", TTS candidate) — file beads/agents following the
-   model-implementation guide when reached.
 
 ## Quick commands
 
@@ -142,7 +169,7 @@ cd /home/stella/media-hub-ws
 programs/br/bin/br show sw-dt8        # design bead + comments (closed)
 programs/br/bin/br show sw-fr2        # v0 implementation epic + milestones
 programs/br/bin/br show sw-gra        # ASR ladder epic + children
-programs/br/bin/br ready              # currently sw-fr2.3 (M2), sw-4fe
+programs/br/bin/br ready              # sw-fr2.3 (M2), sw-4fe, sw-gra.6-.10 (wave 2)
 
 # workspace: toolchain is workspace-local (programs/bin wrappers)
 cd sources/media-hub
@@ -161,7 +188,12 @@ CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub cargo build
 See `docs/implementation-notes.md` for crate layout, wire details (§M0 and
 §M1 audio plane), CLI/exit codes, toolchain setup, live check results and
 deviations. Post-compaction state (2026-12-25): M0 (`sw-fr2.1`) closed @
-media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed (audio plane, see `git log`);
-root beads pushed after M1; porting agent on `sw-gra.2`; root
-`docs/setup.md`/`workspace.toml` dirty from the porting agent (`checkpoints/`
-untracked) — left untouched.
+media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed @ `3c86738` + fixes `c8ccd91`
+(content prebuffer/playback ring/underrun counter) + docs `fa83815` (VOID
+loopback clean); 90 tests pass via `./scripts/ci.sh`; wave-1 ASR port
+(`sw-gra.1`–`.5`) closed by `port1`, `sources/qwen3-asr-loom` local @
+`b8813a0` awaiting human push; wave-2 `sw-gra.6`–`.10` ready; root
+`docs/setup.md`/`workspace.toml` dirty + `checkpoints/` untracked from the
+porting agent — left untouched. System: `pipewire-devel` 1.6.12 installed
+for M1 headers/bindgen; headset RF checks done with headset on; model output
+tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.
