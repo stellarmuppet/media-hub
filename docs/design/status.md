@@ -96,12 +96,12 @@ Locked / decided for v0:
     pass (115 s + 104 s); compile evidence reports 73 gfx11 + 73 x86 OK,
     6 VM control OK, 1 expected `qwen_asr_enc_layernorm_scalar`
     FAILED_PRECONDITION for the documented `x86:scalar` compiler gap
-    (LOWERING/034; `x86:avx2` is the validated CPU target — human should
-    explicitly accept this §6.4 exception or request a follow-up); checkpoint
+    (LOWERING/034; `x86:avx2` is the validated CPU target — human **accepted
+    this §6.4 exception 2026-12-25**: no scalar path needed); checkpoint
     sha256 checksums, read-only archive and manifest verified; no weights/
-    tokenizer tracked. Root `docs/setup.md`/`workspace.toml` provenance edits
-    + `checkpoints/` remain uncommitted/untracked from the porting agent.
-    Checkpoint
+    tokenizer tracked. Root provenance (`docs/setup.md`, `workspace.toml`)
+    committed and `/checkpoints/` added to root `.gitignore` (local weight
+    copies never checked in). Checkpoint
     `Qwen/Qwen3-ASR-1.7B@7278e1e7` archived read-only under
     `/archive/checkpoints/huggingface/Qwen/Qwen3-ASR-1.7B/7278e1e7…/`;
     tokenizer `Qwen/Qwen3-ASR-1.7B-hf@bcd2b5b7`.
@@ -119,9 +119,9 @@ Locked / decided for v0:
     F32 reference, x86:scalar compiler gap, task sanitizer unsupported.
     Handoff details in `sw-gra.5` comment + package
     `docs/porting-notes.md`/`README.md`; provenance in workspace
-    `docs/setup.md`/`workspace.toml` (porting-agent dirty files; review +
-    commit). Minor drift: handoff checklist commit list omits `17ff05d`
-    (benchmark/host docs added after handoff).
+    `docs/setup.md`/`workspace.toml` (committed in root). Minor drift:
+    handoff checklist commit list omits `17ff05d` (benchmark/host docs added
+    after handoff).
   - **wave 2 ready now (`sw-gra.6`–`.10`, unassigned; split across tandem
     agents, one repo per port, follow the model-implementation guide)**:
     `.6` Granite Speech 5.0 470M TurboCTC, `.7` Cohere Transcribe 2 family,
@@ -210,8 +210,8 @@ media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed @ `3c86738` + fixes `c8ccd91`
 loopback clean); 90 tests pass via `./scripts/ci.sh`; wave-1 ASR port
 (`sw-gra.1`–`.5`) closed by `port1` and independently verified by lead,
 `sources/qwen3-asr-loom` @ `17ff05d` pushed (`origin/main` synced); wave-2
-`sw-gra.6`–`.10` ready; root
-`docs/setup.md`/`workspace.toml` dirty + `checkpoints/` untracked from the
-porting agent — left untouched. System: `pipewire-devel` 1.6.12 installed
+`sw-gra.6`–`.10` ready; root provenance (`docs/setup.md`, `workspace.toml`)
+committed and `/checkpoints/` gitignored (local weights never checked in).
+System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.
