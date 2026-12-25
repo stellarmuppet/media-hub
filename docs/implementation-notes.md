@@ -346,3 +346,31 @@ Config `.tmp/m1-final/config.toml`: `[audio] backend = "pipewire"`; daemon
   an RPC dump (M3 utterance capture uses it).
 - `audio.backend = "simulated"` in tests/CI keeps everything deterministic
   and device-free (`scripts/ci.sh` passes offline).
+
+### Follow-up live re-check with headset powered on (2026-12-25)
+
+After the headset was turned on (`headsetcontrol -b`: battery 52%, mic
+unmuted; dongle RF link up), the M1 live check was repeated
+(`.tmp/m1-online`, same `backend = "pipewire"` config):
+
+- 10 s capture (`audio record --source local.default --seconds 10 --out
+  scratch/audio/m1/mic-online-10s.wav`): 480000 frames / 48 kHz mono in
+  10 s; **non-silent** levels: peak -64.73 dBFS, RMS -81.89 dBFS (quiet room
+  noise floor, per-second RMS -79.7..-89.4 dBFS). `mic.tap` snapshot dump
+  (`mic-online-tap-10s.wav`): 480000 frames, peak -63.86 dBFS, RMS -81.78
+  dBFS (matches live capture).
+- `audio monitor start` → 2 s → `stop`: 96000 frames, 200 quanta, RMS -81.35
+  dBFS, peak -68.03 dBFS, active_quanta 0 (below the -45 dBFS speech
+  threshold; expected for ambient noise). This confirms the full capture /
+  tap / monitor signal path with a live microphone (no longer digital
+  silence).
+- Tone playback (`tone-440-2s.wav` on `sfx.chime`): finished in 2.02 s,
+  96000 frames; VOID sink state `RUNNING` with `media-hub-playback`
+  sink-input on sink 192 during playback.
+- Content duck re-check (`pw-play --target=media_hub.content` +
+  `tts.response` clip): `content.status` duck_db 0.0 → -12.0 during response
+  (rule active/current_db -12.0) → 0.0 after release; content-bus tap
+  (`scratch/audio/m1/content-tap-duck-online.wav`) steady windows -15.1 dBFS
+  pre → -27.1 dBFS ducked → -15.1 dBFS post (~-12 dB).
+- Shutdown clean: daemon stopped, socket removed, 0 `media_hub.content`
+  sinks left; empty `serve.err`.

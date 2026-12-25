@@ -67,8 +67,9 @@ Locked / decided for v0:
   - `sw-fr2.2` M1 Audio plane — **closed 2026-12-25** (`audio` DSP/graph/
     engine + `audio-pipewire` backend + `audio.*` RPC/CLI, golden envelope/
     duck/mixer tests, RT zero-alloc test; live PipeWire check recorded in
-    `docs/implementation-notes.md` — headset RF link was offline for the mic
-    level check; re-run when headset is on).
+    `docs/implementation-notes.md`, including the follow-up with the headset
+    powered on: non-silent mic capture peak -64.7 dBFS / RMS -81.9 dBFS quiet
+    floor, monitor live, tone playback 2 s, duck -12 dB).
   - `sw-fr2.3` M2 Model plane + live bridge (ready now)
   - `sw-fr2.4` M3 Turn loop v0 (after M2; M1 done)
   - `sw-fr2.5` M4 Decisions + always-on (after M3)
@@ -119,10 +120,9 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    next (Loom HTTP clients, role registry, fake server, fixtures, `models.*`
    CLI). After M2, M3 (`sw-fr2.4`) unblocks (PTT turn loop using the audio
    plane's engine streams/taps/pre-roll).
-2. Re-run the VOID headset live check with the headset powered on (unplug
-   charging cable, hold power ~3 s, dongle LED white) to confirm audible
-   tone and non-silent 10 s mic capture (M1 check got -120 dBFS digital
-   silence because the RF link was offline; capture frames flowed).
+2. VOID headset M1 follow-up done with headset powered on (2026-12-25):
+   capture/tap/monitor non-silent (quiet floor; speech-level test while
+   speaking still optional), tone playback and duck re-check verified.
 3. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
    become ready — assign to tandem agents (one repo per port, guide-mandated).
 4. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting
