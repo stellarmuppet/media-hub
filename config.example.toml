@@ -1,0 +1,67 @@
+# media-hub configuration example (all sections and keys are optional;
+# values shown are the built-in defaults unless noted).
+
+[hub]
+# socket_path = "/run/user/1000/media-hub/hub.sock"
+# state_dir = "~/.local/state/media-hub"
+# log_filter = "info"
+ring_capacity = 4096
+
+# [[surfaces]]
+# id = "headset"
+# kind = "local"
+# device = "Corsair VOID WIRELESS v2"
+# denoise = true
+
+[audio]
+# default_source = "local.default"
+# default_sink = "local.default"
+content_sink = "media_hub.content"
+
+# [[audio.duck_rules]]
+# when = "response"
+# target = "content"
+# db = -12.0
+# attack_ms = 150
+# release_ms = 400
+
+[models]
+# endpoint = "unix:/run/user/1000/loom.sock"  # or "http://127.0.0.1:8080"
+# [models.roles.chat]
+# deployment = "companion"
+# [models.roles.asr]
+# deployment = "qwen3-asr-1.7b"
+# preset = "default"
+
+[decisions.thresholds]
+turn_complete_high = 0.8
+turn_complete_low = 0.4
+
+[decisions.timeouts_ms]
+turn_complete_wait = 1200
+silence = 800
+hard_max = 30000
+
+[activation]
+mode = "ptt"
+wake_phrase = "muppet"
+window_linger_ms = 20000
+pre_roll_ms = 400
+
+[speech]
+# Bounded spoken replies (ADR-0005); tuned by feel.
+chars_per_second = 15.0
+max_auto_speak_chars = 600
+max_auto_speak_estimate_ms = 20000
+max_turn_speech_ms = 90000
+max_phrase_chars = 240
+
+[agents]
+# default_adapter = "opencode"
+# opencode_workspace_root = "/home/stella/media-hub-ws/scratch/opencode"
+
+[policy]
+confirm_privileged = true
+require_confirmation = []
+record_raw_audio = false
+# retention_days = 14  # deferred: kept locally when unset

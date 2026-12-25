@@ -1,0 +1,55 @@
+//! Event envelope and event-log header.
+
+use crate::ids::{Generation, SessionId, TraceId, TurnId};
+use crate::EVENT_LOG_HEADER_TYPE;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Event kinds used by the M0 foundations. New kinds are additive.
+pub const KIND_SYSTEM_STARTED: &str = "system.started";
+pub const KIND_SYSTEM_STOPPING: &str = "system.stopping";
+pub const KIND_SYSTEM_RELOAD: &str = "system.reload";
+pub const KIND_SYSTEM_RELOAD_FAILED: &str = "system.reload_failed";
+pub const KIND_SYSTEM_SHUTDOWN: &str = "system.shutdown";
+
+/// One typed event in the hub event log and on the `event` notification stream.
+///
+/// `ts_mono_ms` is milliseconds since hub start; `ts_wall` is Unix epoch
+/// milliseconds. Unknown kinds are preserved by readers (additive schema).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub ts_mono_ms: u64,
+    pub ts_wall: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    #[serde(default)]
+    pub generation: Generation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<TraceId>,
+    pub kind: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+/// First line of a JSONL event log file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventLogHeader {
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub schema_version: u32,
+    pub created_by: String,
+    pub created_wall: u64,
+}
+
+impl EventLogHeader {
+    pub fn new(created_by: impl Into<String>, created_wall: u64, schema_version: u32) -> Self {
+        Self {
+            record_type: EVENT_LOG_HEADER_TYPE.to_owned(),
+            schema_version,
+            created_by: created_by.into(),
+            created_wall,
+        }
+    }
+}

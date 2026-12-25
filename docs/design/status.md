@@ -59,9 +59,13 @@ Locked / decided for v0:
 **Beads** (workspace `.beads/`, `programs/br/bin/br` / `sw-agent beads`):
 
 - **Epic `sw-fr2` — media-hub v0 implementation (M0–M6)**, milestone beads:
-  - `sw-fr2.1` M0 Foundations (ready)
-  - `sw-fr2.2` M1 Audio plane (after M0)
-  - `sw-fr2.3` M2 Model plane + live bridge (after M0; parallel with M1)
+  - `sw-fr2.1` M0 Foundations — **closed 2026-12-25** (Rust workspace in
+    `sources/media-hub`, `protocol` + `rpc` + `store` + `hub` + `cli` +
+    stub crates; CI script; notes in `docs/implementation-notes.md`). Rust
+    toolchain is workspace-local: `programs/rust` + wrappers in
+    `programs/bin` (`cargo`, `rustc`, `rustfmt`, `cargo-clippy`, …).
+  - `sw-fr2.2` M1 Audio plane (ready now)
+  - `sw-fr2.3` M2 Model plane + live bridge (ready now; parallel with M1)
   - `sw-fr2.4` M3 Turn loop v0 (after M1, M2)
   - `sw-fr2.5` M4 Decisions + always-on (after M3)
   - `sw-fr2.6` M5 Agents + content routing (after M3)
@@ -104,8 +108,11 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-1. Start M0 (`sw-fr2.1`): claim, implement Rust workspace foundations per
-   design §2.2/§2.8/§5 M0; then M1/M2 in parallel.
+1. M1 (`sw-fr2.2`) and M2 (`sw-fr2.3`) are ready and can be sharded to
+   parallel agents: M1 audio plane (PipeWire, mixer/envelopes, virtual sink,
+   taps, `audio.*` CLI); M2 model plane (Loom HTTP clients, role registry,
+   fixtures, `models.*` CLI). Read `docs/implementation-notes.md` and design
+   §2.3/§2.4/§5 first; add crate deps to `hub` as they become used.
 2. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
    become ready — assign to tandem agents (one repo per port, guide-mandated).
 3. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting

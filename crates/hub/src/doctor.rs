@@ -1,0 +1,343 @@
+//! Health checks for `system.doctor` / `media-hub doctor`.
+//!
+//! M0 checks are deliberately simple: config load, socket reachability, state
+//! dir, Loom endpoint reachability (TCP/Unix connect only — no HTTP yet), and
+//! role configuration. Audio/PipeWire, model protocol conformance and turn
+//! loop checks arrive with M1–M4.
+
+use crate::config::{Config, ConfigError};
+use crate::paths::RuntimePaths;
+use crate::server::started_log_path;
+use crate::{NAME, VERSION};
+use media_hub_protocol::{CheckStatus, DoctorCheck, DoctorReport, EVENT_SCHEMA_VERSION};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::net::UnixStream as StdUnixStream;
+use std::path::Path;
+use std::time::Duration;
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
+
+fn check(name: &str, status: CheckStatus, detail: impl Into<String>) -> DoctorCheck {
+    DoctorCheck {
+        name: name.to_owned(),
+        status,
+        detail: detail.into(),
+        hint: None,
+    }
+}
+
+fn check_with_hint(
+    name: &str,
+    status: CheckStatus,
+    detail: impl Into<String>,
+    hint: impl Into<String>,
+) -> DoctorCheck {
+    DoctorCheck {
+        name: name.to_owned(),
+        status,
+        detail: detail.into(),
+        hint: Some(hint.into()),
+    }
+}
+
+/// Probe the configured Loom endpoint (connect only).
+pub fn probe_loom(endpoint: Option<&str>) -> DoctorCheck {
+    let Some(endpoint) = endpoint else {
+        return check_with_hint(
+            "loom",
+            CheckStatus::Warn,
+            "no Loom endpoint configured (model roles arrive in M2)",
+            "set [models] endpoint = \"unix:/path/to/loom.sock\" or \"http://127.0.0.1:PORT\" in config.toml",
+        );
+    };
+    let endpoint = endpoint.trim();
+    if let Some(socket) = endpoint.strip_prefix("unix:") {
+        return probe_unix(socket);
+    }
+    if endpoint.starts_with('/') {
+        return probe_unix(endpoint);
+    }
+    if let Some(rest) = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+    {
+        let authority = rest.split('/').next().unwrap_or(rest);
+        let address = if authority.contains(':') {
+            authority.to_owned()
+        } else {
+            format!("{authority}:80")
+        };
+        match address.to_socket_addrs() {
+            Ok(addrs) => {
+                for addr in addrs {
+                    if TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok() {
+                        return check("loom", CheckStatus::Ok, format!("reachable at {endpoint}"));
+                    }
+                }
+                check_with_hint(
+                    "loom",
+                    CheckStatus::Error,
+                    format!("cannot connect to {endpoint}"),
+                    "start loom-serve or fix [models] endpoint in config.toml",
+                )
+            }
+            Err(err) => check_with_hint(
+                "loom",
+                CheckStatus::Error,
+                format!("cannot resolve {endpoint}: {err}"),
+                "fix [models] endpoint in config.toml",
+            ),
+        }
+    } else {
+        check_with_hint(
+            "loom",
+            CheckStatus::Warn,
+            format!("unsupported Loom endpoint scheme: {endpoint}"),
+            "use unix:/path/to/socket or http://host:port",
+        )
+    }
+}
+
+fn probe_unix(socket: &str) -> DoctorCheck {
+    match StdUnixStream::connect(Path::new(socket)) {
+        Ok(_) => check(
+            "loom",
+            CheckStatus::Ok,
+            format!("reachable at unix:{socket}"),
+        ),
+        Err(err) => check_with_hint(
+            "loom",
+            CheckStatus::Error,
+            format!("cannot connect to unix:{socket}: {err}"),
+            "start loom-serve on that socket or fix [models] endpoint in config.toml",
+        ),
+    }
+}
+
+fn roles_check(config: &Config) -> DoctorCheck {
+    if config.models.roles.is_empty() {
+        return check_with_hint(
+            "roles",
+            CheckStatus::Warn,
+            "no model roles configured yet",
+            "bind roles under [models.roles.<role>] when M2 lands",
+        );
+    }
+    let mut roles: Vec<String> = config
+        .models
+        .roles
+        .iter()
+        .map(|(role, binding)| format!("{role}={}", binding.deployment))
+        .collect();
+    roles.sort();
+    check("roles", CheckStatus::Ok, roles.join(", "))
+}
+
+fn stub_check(name: &str, detail: &str) -> DoctorCheck {
+    check(name, CheckStatus::Warn, detail)
+}
+
+/// Checks performed inside the running daemon (socket is known-good).
+pub fn service_report(
+    paths: &RuntimePaths,
+    config: &Config,
+    config_exists: bool,
+    event_total: u64,
+    log_path: &Path,
+    subscriptions: u64,
+) -> DoctorReport {
+    let mut checks = vec![
+        check(
+            "version",
+            CheckStatus::Ok,
+            format!("{NAME} {VERSION} (mh.rpc.v1, event schema {EVENT_SCHEMA_VERSION})"),
+        ),
+        if config_exists {
+            check(
+                "config",
+                CheckStatus::Ok,
+                format!("{}", paths.config_path.display()),
+            )
+        } else {
+            check_with_hint(
+                "config",
+                CheckStatus::Warn,
+                format!(
+                    "config file not found at {} (using defaults)",
+                    paths.config_path.display()
+                ),
+                "create config.toml or pass --config",
+            )
+        },
+        check(
+            "socket",
+            CheckStatus::Ok,
+            format!("listening at {}", paths.socket_path.display()),
+        ),
+        check(
+            "state_dir",
+            CheckStatus::Ok,
+            format!(
+                "{} ({} events logged to {})",
+                paths.state_dir.display(),
+                event_total,
+                log_path.display()
+            ),
+        ),
+        probe_loom(config.models.endpoint.as_deref()),
+        roles_check(config),
+        stub_check(
+            "audio",
+            "audio backend is a stub in M0 (PipeWire backend arrives in M1)",
+        ),
+        check(
+            "events",
+            CheckStatus::Ok,
+            format!("{subscriptions} live subscriber(s)"),
+        ),
+    ];
+    checks.shrink_to_fit();
+    DoctorReport::new(checks)
+}
+
+/// Checks performed by the CLI when the daemon is not reachable.
+pub fn offline_report(
+    paths: &RuntimePaths,
+    config: &Config,
+    config_error: Option<&ConfigError>,
+) -> DoctorReport {
+    let config_check = match config_error {
+        Some(err) => check_with_hint(
+            "config",
+            CheckStatus::Error,
+            format!("{err}"),
+            "fix config.toml (see `media-hub schema` / design docs); defaults were used for other checks",
+        ),
+        None if paths.config_exists => check(
+            "config",
+            CheckStatus::Ok,
+            format!("{}", paths.config_path.display()),
+        ),
+        None => check_with_hint(
+            "config",
+            CheckStatus::Warn,
+            format!(
+                "config file not found at {} (using defaults)",
+                paths.config_path.display()
+            ),
+            "create config.toml or pass --config",
+        ),
+    };
+    let socket_check = match StdUnixStream::connect(&paths.socket_path) {
+        Ok(_) => check(
+            "socket",
+            CheckStatus::Ok,
+            format!("daemon reachable at {}", paths.socket_path.display()),
+        ),
+        Err(err) => check_with_hint(
+            "socket",
+            CheckStatus::Error,
+            format!(
+                "no daemon listening at {}: {err}",
+                paths.socket_path.display()
+            ),
+            "start the daemon with `media-hub serve`",
+        ),
+    };
+    let state_check = if paths.state_dir.exists() {
+        check(
+            "state_dir",
+            CheckStatus::Ok,
+            format!(
+                "{} (log path: {})",
+                paths.state_dir.display(),
+                started_log_path(paths).display()
+            ),
+        )
+    } else {
+        check_with_hint(
+            "state_dir",
+            CheckStatus::Warn,
+            format!("{} does not exist yet", paths.state_dir.display()),
+            "created automatically by `media-hub serve`",
+        )
+    };
+    let checks = vec![
+        check(
+            "version",
+            CheckStatus::Ok,
+            format!("{NAME} {VERSION} (mh.rpc.v1, event schema {EVENT_SCHEMA_VERSION})"),
+        ),
+        config_check,
+        socket_check,
+        state_check,
+        probe_loom(config.models.endpoint.as_deref()),
+        roles_check(config),
+        stub_check(
+            "audio",
+            "audio backend is a stub in M0 (PipeWire backend arrives in M1)",
+        ),
+    ];
+    DoctorReport::new(checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_loom_endpoint_is_a_warning() {
+        let result = probe_loom(None);
+        assert_eq!(result.name, "loom");
+        assert_eq!(result.status, CheckStatus::Warn);
+        assert!(result.hint.is_some());
+    }
+
+    #[test]
+    fn unreachable_unix_loom_endpoint_is_an_error() {
+        let result = probe_loom(Some("unix:/tmp/media-hub-no-such-loom.sock"));
+        assert_eq!(result.status, CheckStatus::Error);
+        assert!(
+            result.detail.contains("cannot connect"),
+            "{}",
+            result.detail
+        );
+    }
+
+    #[test]
+    fn unsupported_scheme_warns() {
+        let result = probe_loom(Some("ftp://example"));
+        assert_eq!(result.status, CheckStatus::Warn);
+    }
+
+    #[test]
+    fn roles_check_reports_bindings() {
+        let mut config = Config::default();
+        config.models.roles.insert(
+            "asr".into(),
+            crate::config::ModelRoleConfig {
+                deployment: "qwen3-asr-1.7b".into(),
+                ..Default::default()
+            },
+        );
+        let result = roles_check(&config);
+        assert_eq!(result.status, CheckStatus::Ok);
+        assert_eq!(result.detail, "asr=qwen3-asr-1.7b");
+    }
+
+    #[test]
+    fn offline_report_is_ok_false_without_daemon() {
+        let config = Config::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config_owned = config.clone();
+        config_owned.hub.socket_path = Some(tmp.path().join("missing.sock"));
+        config_owned.hub.state_dir = Some(tmp.path().join("state"));
+        let paths = RuntimePaths::resolve(Some(&tmp.path().join("config.toml")), &config_owned);
+        let report = offline_report(&paths, &config_owned, None);
+        assert!(!report.ok);
+        assert!(report
+            .checks
+            .iter()
+            .any(|c| c.name == "socket" && c.status == CheckStatus::Error));
+    }
+}

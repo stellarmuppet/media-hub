@@ -5,8 +5,33 @@ Agent media hub for managing audio, ASR, and TTS streams, built on top of
 fork).
 
 Status: v0 design accepted (2026-12-25); implementation milestones are beads
-under epic `sw-fr2` (M0–M6). The repository is intentionally light on
-dependencies.
+under epic `sw-fr2` (M0–M6). **M0 Foundations landed**: Rust workspace,
+protocol types, Unix-socket JSON-RPC daemon/CLI, config, event log, doctor
+(audio/signal/models/session/agents subsystems are stubs). The repository is
+intentionally light on dependencies (`tokio`, `serde`, `toml`, `clap`,
+`tracing`, `thiserror`; no HTTP/audio crates yet).
+
+## Quick start (M0)
+
+```sh
+# from the workspace root; uses the workspace-local Rust toolchain wrappers
+cd sources/media-hub
+./scripts/ci.sh                       # fmt + clippy -D warnings + tests (offline)
+
+# run the daemon against a throwaway config
+export PATH=/home/stella/media-hub-ws/programs/bin:$PATH
+export CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub
+cargo build
+target_bin=$CARGO_TARGET_DIR/debug/media-hub
+$target_bin serve &                   # uses $XDG_CONFIG_HOME/media-hub/config.toml or defaults
+$target_bin system status
+$target_bin doctor
+$target_bin system shutdown
+```
+
+See [docs/implementation-notes.md](docs/implementation-notes.md) for layout,
+wire details, dependency justifications, toolchain setup and CLI reference,
+and [config.example.toml](config.example.toml) for the config shape.
 
 ## Workspace
 
