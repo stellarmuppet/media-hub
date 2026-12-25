@@ -71,6 +71,19 @@ design decisions disagree, the design docs win — and you update this guide.
   work is loaded — results are invalid. Extended porting/optimization likely
   needs the machine to yourself: ask the human before stopping/contending with
   live serving. Do not re-enable `loom-serve-live.service` from this workspace.
+- **GPU 1 lock (media-hub-ws, mandatory for agents):** wrap every functional
+  or performance activity that uses GPU 1 (`amdgpu://1`) in
+  `tools/gpu-lock run --owner <agent> --bead <id> --mode functional|benchmark -- <CMD...>`
+  (on `PATH` as `gpu-lock`; see `/home/stella/media-hub-ws/docs/gpu-lock.md`).
+  Wrap the entire GPU lifecycle (server start + wait ready + tests/bench +
+  cleanup) in one invocation; the lock is a kernel `flock` inherited by the
+  wrapped process and releases automatically on exit, crash, or `kill -9`
+  (no manual unlock). `gpu-lock status` / `preflight` show holder, GPU 1
+  VRAM/busy, and other Loom GPU processes; `--mode benchmark` refuses a busy
+  GPU 1 unless `--allow-busy`. CPU-only `--device=task` work, compiles, and
+  docs do not take the GPU lock; keep CPU work outside so agents can overlap.
+  Read/ack `sw-agent motd` before GPU work. Never bypass the lock or use GPU 0
+  for compute.
 - **Board limits:** keep whatever power cap and kernel parameters are in effect
   on the dev host (the qwen port ran under an intentional 204 W per-card cap,
   `amdgpu.gttsize=92160 ttm.pages_limit=23592960`, `amdgpu.runpm=0`) and
@@ -413,7 +426,10 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
 
 - No benchmark while the GPU is loaded (server, training, another agent);
   confirm machine availability with the human; restore caps/settings after
-  tests.
+  tests. Agents MUST hold the workspace GPU 1 lock for the whole benchmark
+  lifecycle (`gpu-lock run --owner <agent> --bead <id> --mode benchmark -- ...`;
+  see §3 and `/home/stella/media-hub-ws/docs/gpu-lock.md`) and record the
+  clean preflight/lock usage in the validation record.
 - Always report: hardware (W7900, 2 cards, 204 W cap if active), checkout
   commits (model + hrx-system), pool size/backing, preset capacities, warmup
   state, client-side vs server telemetry timing (~10% apart in qwen; use

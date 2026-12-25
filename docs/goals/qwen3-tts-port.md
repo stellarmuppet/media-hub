@@ -277,10 +277,18 @@ CPU); optionally cross-check a subset with Granite Speech once ported.
 - Follow the guide MUSTs: never commit weights/tokenizer, no silent
   precision changes, reference/oracle comparisons, validation ladder order,
   idle-GPU benchmarks, exclusive access etiquette.
-- GPU 1 `amdgpu://1` only; read `sw-agent motd` and check GPU processes/VRAM
-  before GPU work; do not contend with live serving, the Qwen3-ASR
-  optimization pass or other porting agents; never re-enable
-  `loom-serve-live.service`; restore any settings you change.
+- GPU 1 `amdgpu://1` only; read `sw-agent motd` (and ack its current hash)
+  and check GPU processes/VRAM before GPU work. Wrap every GPU 1 functional
+  or performance activity in the workspace lock:
+  `tools/gpu-lock run --owner <your-agent> --bead <bead-id> --mode functional|benchmark -- <CMD...>`
+  (on `PATH` as `gpu-lock`; see `docs/gpu-lock.md` and the model-implementation
+  guide §3/§8). Wrap the whole GPU lifecycle (server start + wait ready +
+  tests/bench + cleanup) in one invocation; the kernel flock auto-releases on
+  exit/crash/kill -9 (no manual unlock). Check `tools/gpu-lock status` /
+  `preflight`; benchmark mode refuses a busy GPU 1 unless `--allow-busy`.
+  Keep CPU-only work (compiles, `--device=task`, docs) outside the lock so
+  agents can overlap. Do not contend with live serving or other agents; never
+  re-enable `loom-serve-live.service`; restore any settings you change.
 - Repos: owned `stellarmuppet/*` repos may be committed/pushed per rules;
   never touch another agent's dirty checkout (`sources/qwen3-asr-loom` is
   owned by the optimization agent); upstream `ROCm/*` writes require

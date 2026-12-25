@@ -159,6 +159,15 @@ Locked / decided for v0:
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
 
+**GPU 1 lock (2026-12-25):** `tools/gpu-lock` + `docs/gpu-lock.md` (root
+repo) serialize all agent GPU functional/perf work via kernel `flock` held by
+the wrapped command (`gpu-lock run --owner <agent> --bead <id> --mode
+functional|benchmark -- CMD...`; auto-releases on exit/crash/kill -9; no
+manual unlock). `gpu-lock status`/`preflight`; benchmark mode requires idle
+GPU 1 (refuses busy unless `--allow-busy`); CPU-only `--device=task` work does
+not lock. Announced in workspace MOTD/AGENTS and model-implementation guide
+§3/§8; wrap the whole server+test lifecycle and use unique ports.
+
 **Tooling/assets:** system `pipewire-devel` 1.6.12 installed 2026-12-25 for
 the M1 PipeWire backend (headers/pkg-config for bindgen); audio test tones/
 captures under `scratch/audio/m1/`; m1 live configs under `.tmp/m1-*`.
@@ -241,6 +250,9 @@ CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub cargo build
 #   audio record --source local.default --seconds 10 --out take.wav
 #   audio duck list | audio content status | audio monitor start / stop
 #   system doctor | system shutdown
+# GPU 1 lock for agents (wrap all GPU functional/perf work):
+tools/gpu-lock status
+gpu-lock run --owner <agent> --bead <id> --mode functional|benchmark -- <CMD...>
 ```
 
 See `docs/implementation-notes.md` for crate layout, wire details (§M0 and
