@@ -147,7 +147,11 @@ transcript. In Loom terms: port/keep utility signal models as activity or
 small classifier outputs (CPU or GPU), keep the transcript path separate, and
 never let a dictation-oriented streaming decoder dictate the architecture.
 
-## 6. Recommendation: Qwen3-ASR-1.7B as the primary ASR port target
+## 6. Decision (locked for v0): Qwen3-ASR-1.7B primary ASR port target on W7900
+
+**Locked for v0 (2026-12-24):** Qwen3-ASR-1.7B family is the primary ASR port
+target, on the W7900 (48 GB). RX 9070 16 GB sizing/Vulkan is deferred; the
+Granite 470M / Cohere / Nemotron bench candidates stay as later alternatives.
 
 Why it is the attractive option:
 
@@ -196,10 +200,9 @@ continuing-audio path (upstream realtime/continuing work) is available.
 
 ## 7. Open decisions this note feeds
 
-- Pick the default W7900 ASR: Qwen3-ASR-1.7B (half-stream target) vs Cohere
-  Transcribe 2 (cold) vs Granite 470M TurboCTC (fast) — decided by the M2
-  bench against the §1 budget.
 - Confirm the TTFS budget: is ≤ 250 ms p50 / ≤ 500 ms p95 on W7900 the right
   target, or should recognition get more of the turn budget?
-- Whether to fund the half-streaming engine work (cached encoder/KV) or wait
-  for upstream's continuing/realtime path; cold decode may already be enough.
+- Half-streaming engine work: fund cached encoder/KV in our own model host or
+  wait for upstream's continuing/realtime path (design §3.5, D13), or stay
+  with cold `/v1/audio/transcriptions` if the M2 bench shows it is enough?
+- (Deferred) RX 9070 16 GB / Vulkan sizing and language coverage.

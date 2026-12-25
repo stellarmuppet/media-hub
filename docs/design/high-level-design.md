@@ -48,7 +48,8 @@ Proposed decisions to review:
 | D9 | Surfaces: local PipeWire in v0; WebSocket surface protocol for remote/discrete devices; WebRTC later | Wyoming compatibility; WebRTC from day one |
 | D10 | Media/AV is deferred but stream kinds, surface capabilities, and routing are typed so video/capture can be added later | Design only for audio |
 | D11 | Utterance-level, full-context (bidirectional) ASR at commit is the transcript of record; dictation metrics are not goals; a streaming model, if used, is only a control sensor for turn-taking/address/barge-in | Streaming ASR with stable user-visible partials (dictation/caption style) |
-| D12 | Primary ASR port target: **Qwen3-ASR-1.7B family** (full-context cold decode first, half-stream cached encoder/KV later); one port also unlocks Confucius4-R2T2, the forced aligner and turn-aware LoRA. **Granite Speech 5.0 470M TurboCTC** as the fast/small companion port; Cohere Transcribe 2 / Nemotron 3.5 Streaming kept as bench alternatives | Cohere Transcribe 2 (top English batch), Nemotron 3.5 ASR Streaming 0.6B (native multilingual streaming), other ports first |
+| D12 | **Locked for v0.** Primary ASR port target: **Qwen3-ASR-1.7B family** on the W7900 (full-context cold decode first, half-stream cached encoder/KV later); one port also unlocks Confucius4-R2T2, the forced aligner and turn-aware LoRA. **Granite Speech 5.0 470M TurboCTC** as the fast/small companion port; Cohere Transcribe 2 / Nemotron 3.5 Streaming kept as bench alternatives | Cohere Transcribe 2 (top English batch), Nemotron 3.5 ASR Streaming 0.6B (native multilingual streaming), other ports first |
+| D13 | Model engine boundary stays hub-owned (`ModelPlane` / `models` adapter): `loom-serve` HTTP is engine A for v0; a **dedicated audio inference host** (Loom kernels/packages, loom-serve decisions in spirit, hub-owned Unix protocol) is designed-for but **not decided** — triggers in §3.5 | Commit to loom-serve audio internals; build a dedicated host now |
 
 ## 1. Scope
 
@@ -114,6 +115,9 @@ systems:
 - **Everything is conveyed by audio.** Thinking/listening cues (if any) are
   earcons or voiced, not screens; errors and "what?" moments are handled
   verbally.
+
+**Initial hardware baseline (locked for v0):** Radeon PRO W7900 (48 GB, this
+host). RX 9070 16 GB / Vulkan tuning is deferred; keep model roles swappable.
 
 ### 1.2 Goals
 
@@ -558,7 +562,7 @@ and ordered, never preempt an active response unless marked urgent.
 | Device ↔ hub | PipeWire client API (ALSA fallback later) | F32 native | Hub plays/captures via streams; virtual content sink |
 | Surface ↔ hub (remote/discrete) | WebSocket `mh.surface.v1`; later WebRTC (Opus/SRTP + data channel) | JSON text events + binary PCM frames (§3.3) | Local PipeWire surfaces bypass this |
 | CLI/programs ↔ hub | Unix stream socket | JSON-RPC 2.0, newline-delimited JSON (§3.2) | 1:1 CLI mapping; `events.subscribe` notifications |
-| Hub ↔ loom-serve | HTTP/1.1 over Unix socket or loopback + WS for live recognition (§3.4) | OpenAI-shaped JSON/multipart, SSE, raw PCM, `Loom-Request-Metrics` | No auth in Loom: keep it on Unix socket/loopback/sandbox |
+| Hub ↔ model server | HTTP/1.1 over Unix socket or loopback to `loom-serve` (engine A); optional dedicated audio host over Unix socket (§3.5); upstream WS realtime when landed (§3.4) | OpenAI-shaped JSON/multipart, SSE, raw PCM, `Loom-Request-Metrics`; hub-owned frames for the optional host | No auth in Loom: keep it on Unix socket/loopback/sandbox |
 | Hub ↔ agent sessions | Adapter-specific (internal trait) | JSON events | ACP/A2A/HTTP/CLI are adapter choices |
 | Hub → storage | Files | JSONL | Event log, traces, fixtures |
 
@@ -673,7 +677,74 @@ audio plane and traces remain hub-owned whether or not Loom's realtime
 endpoint is used. TTS continues with phrase-chunked `/v1/audio/speech`
 requests; incremental text into speech waits for an approved upstream design.
 
-### 3.5 Agent bridge protocol boundary
+### 3.5 Dedicated audio inference host (designed-for option; not decided)
+
+`loom-serve` is mature for text serving, but its audio services are moving
+quickly (ABI 3, takes, realtime conversation; see the
+[WIP inventory](../analysis/loom-upstream-wip-inventory.md)), and nothing
+guarantees its evolution targets our narrow case: stream-1, utterance-level
+full-context ASR at commit, half-streaming (cached encoder/KV, single final),
+time-aligned signal observations, and the Qwen3-ASR-1.7B port on a single
+W7900. If loom-serve's audio path does not fit, media-hub can grow its own
+dedicated audio inference process, reusing Loom (compiler, runtime kernels,
+model packages) but not loom-serve's service layer.
+
+What it would be:
+
+- A separate process (working name `media-hub-infer`) hosting only the audio
+  models — utterance ASR (Qwen3-ASR-1.7B cold, then half-stream with cached
+  encoder blocks + decoder KV), streaming TTS, tiny decision/signal models —
+  behind a hub-owned Unix-socket protocol. Chat stays on `loom-serve` (mature
+  text serving: SSE, retained sessions, prefix reuse, tools).
+- **Loom underneath, loom-serve decisions in spirit.** Model packages keep the
+  model-card/program/weights shape (`model.json`, Loom programs, `loom-fetch`
+  provenance). The runtime keeps loom-serve's good contracts — explicit
+  ownership across admission/cancel/retirement, bounded input credit and
+  output blocks, immutable request state at admission, per-request
+  statistics/timings, deterministic replay fixtures — but only the subset a
+  single-user, single-stream host needs: no OpenAI surface, no multipart, no
+  listener grants, no dashboard.
+- **Protocol shape.** Per-utterance ASR streams: open(model, language,
+  prompt) → write PCM with credit → `finish` → final transcript + typed
+  observations + stats; cancel discards. TTS requests return PCM blocks with
+  frame positions and a terminal done/cancel; finite decision calls are
+  synchronous. JSON events + binary frames like the surface protocol, not
+  OpenAI HTTP; request ids tie outputs to hub turns.
+- **Why it could win.** It removes upstream audio-ABI churn from our critical
+  path, lets the Qwen3-ASR port own its cache/streaming state, makes
+  multi-signal observations first-class alongside the transcript, and keeps
+  the hub's model-facing contract stable. Pieces can still influence upstream
+  later (half-stream state reuse, observation outputs), and model packages
+  stay upstream-compatible.
+
+Costs and risks:
+
+- We would own a model runner (weights, KV/cache state, scheduling, kernel
+  bring-up) for the models it hosts; Loom supplies kernels/runtime/HAL, not a
+  ready-made utterance runner. That overlaps with loom-serve's moving audio
+  services and is only worth it when their shape blocks us.
+- Two processes share one W7900: chat decode can overlap ASR/TTS bursts.
+  48 GB makes static VRAM budgets easy (ASR ~4 GB, TTS ~1 GB, signal/decision
+  ~1 GB, chat the rest), but latency under concurrent chat generation needs
+  measurement.
+- Host language/FFI: C++ with Loom's C++ facades (our fork's PR #4256
+  direction) or Rust via a thin C shim; the Unix-socket boundary keeps that
+  choice out of the hub.
+
+Triggers to revisit (any one):
+
+1. cold `/v1/audio/transcriptions` TTFS misses the §1.4 budget on the W7900
+   and upstream has no continuing path with cache reuse;
+2. the Qwen3-ASR half-stream/DEVL work needs model-side state loom-serve's
+   audio ABI does not expose;
+3. signal-based observation outputs are needed beyond recognition `activity`;
+4. upstream audio ABI churn repeatedly breaks or delays our packages.
+
+Until a trigger fires: the model plane stays adapter-based (`models` crate,
+`LoomHttp` backend), loom-serve is engine A for chat/TTS/baseline ASR, and the
+dedicated host is a designed-for alternative, not a v0 deliverable.
+
+### 3.6 Agent bridge protocol boundary
 
 Internal trait first; external protocols as adapters. The survey's take on
 A2A/ACP/AG-UI/MCP: MCP for tools only if an adapter exposes tools; A2A if we
@@ -683,7 +754,7 @@ or a CLI adapter for coding agents; Loom's own HTTP chat with
 (`submitted`, `progress`, `needs_input`, `completed`, `failed`) is what the
 voice layer and trace see, regardless of adapter.
 
-### 3.6 Versioning
+### 3.7 Versioning
 
 `mh.rpc.v1`, `mh.surface.v1`, and an event `schema_version`
 in the log header. Additive fields allowed in events; unknown event kinds
@@ -701,11 +772,11 @@ maintenance. Candidate details, numbers, and sources are in the
 allocation, and W7900 / RX 9070 TTFS guesstimates are in
 [ASR options and latency](asr-options-and-latency.md).
 
-**v0 defaults (on this host, GPU 1) and quality-first targets:**
+**v0 defaults (locked: W7900, GPU 1) and quality-first targets:**
 
 | Role | v0 bring-up | Quality target / next port | Caveats |
 | --- | --- | --- | --- |
-| ASR (transcript of record, utterance-level) | **Moonshine Streaming Tiny** via `/v1/audio/transcriptions` for bring-up (the only recognition package in `hrx-library` today) | **Full-context batch model, quality first:** Qwen3-ASR-1.7B (Apache-2.0, 52 languages, 5.76% avg English WER; ~80–115 ms median decode at one stream on A100, no drafts); **Cohere Transcribe 2 / Nano** (Apache-2.0, 14 languages, 4.97% / 5.77% claimed); **Granite Speech 5.0 470M TurboCTC / 2B** (5.60% / 5.68%; 470M is compact) | No partial transcript; streaming models only as optional control sensors (§2.4). Choose the best-quality model whose single-utterance time-to-final fits §1.4 on the target hardware; Nemotron 3.5 Transcribe 30B-A4B only if budget allows |
+| ASR (transcript of record, utterance-level) | **Moonshine Streaming Tiny** via `/v1/audio/transcriptions` for bring-up (the only recognition package in `hrx-library` today) | **Locked v0 port target: Qwen3-ASR-1.7B family** (Apache-2.0, 52 languages, 5.76% avg English WER; ~80–115 ms median decode at one stream on A100 with stream-encoded cache, no drafts). Alternative bench candidates: Cohere Transcribe 2 / Nano (Apache-2.0, 14 languages, 4.97% / 5.77% claimed); Granite Speech 5.0 470M TurboCTC (5.60%, compact, fast companion port) | No partial transcript; streaming models only as optional control sensors (§2.4). W7900 48 GB makes the ASR choice quality-vs-TTFS only; see [ASR options and latency](asr-options-and-latency.md) |
 | TTS | **Pocket TTS** (existing Loom package; `/v1/audio/speech` per phrase; voice upload) | Qwen3-TTS (Apache-2.0, 10 languages, cloning), Kokoro/Supertonic as light alternatives; upstream ABI 3 + takes for multi-voice/persistent voices when landed | English stock voices (alba/marius/anna); 4 rows; 4,096 input tokens; speed 1 |
 | Chat / companion brain | Loom chat deployment bound to the `chat` role | Same; pick per machine budget | `/v1/chat/completions` SSE, full history; Qwen3.8-Flash-Next / 27B in library today; loom-fun has smaller packages |
 | Decisions | SystemOne profile via `/v1/systemone`; deterministic thresholds until a model port lands | Laya-class decision model (421M ModernBERT, Apache-2.0) or similar; port to Loom | No learned decision package in `hrx-library` yet |
@@ -824,11 +895,10 @@ locks this design):
 10. **Lock-in mechanics.** After review: mark this doc accepted, create ADRs
     for any changed decisions, and split §5 milestones into beads with
     dependencies.
-11. **ASR quality budget.** For the smaller machine (specs still unknown):
-    which full-context model's single-utterance time-to-final fits §1.4
-    alongside chat + TTS — Qwen3-ASR-1.7B, Cohere Transcribe 2 / Nano, Granite
-    Speech 5.0 470M/2B, or a larger offline model? Which languages must v1
-    cover beyond English?
+11. **Quality ASR on smaller hardware (deferred).** W7900 is locked for v0.
+    When RX 9070 16 GB or Vulkan comes up: which model budget fits alongside
+    chat + TTS (quantized Qwen3-ASR-1.7B, 0.6B variant, Granite 470M or Cohere
+    Nano), and which languages must v1 cover beyond English?
 12. **Media context (deferred by v0 assumption).** v0 is a sideband
     earbud+mic conversation with the primary content outside the hub: no
     content tap, ducking, or shared watching context. The content bus/tap
