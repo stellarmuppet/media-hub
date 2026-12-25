@@ -418,3 +418,14 @@ Listening to the duck demo surfaced static/chopping. Diagnosis and fixes:
   response-bus tap (`response-tap-fix3.wav`): 2.000 s, longest zero run = 1
   sample, max adjacent jump = 425 (sine slope ~425). User listening check:
   "sounded clean".
+
+### Voice loopback check (2026-12-25)
+
+With the headset powered on, recorded 16 s of the user reading a passage
+(`scratch/audio/m1/loopback-read.wav`, 768,000 frames / 48 kHz mono) and
+played it back through `stream:tts.response` in the same daemon session:
+speech span 4.5–16.0 s (~11.5 s), peak -7.12 dBFS, speech RMS -23..-34 dBFS
+per second (max 100 ms RMS -18.0 dBFS), floor ~-85 dBFS; playback finished in
+16.0 s with `counters.playback_underruns = 0`; clean shutdown. User reported
+the loopback "seems fine" — end-to-end mic → tap/pre-roll/mixer → headset
+voice path verified.
