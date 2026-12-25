@@ -211,19 +211,27 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    spike. After M2, M3 (`sw-fr2.4`) unblocks. The Qwen3-ASR-1.7B package is
    now available for the M2 live/GPU Loom tests (serving commands above;
    repo pushed/synced at `17ff05d`).
-2. **Next model port teed up: `sw-gra.6` Granite Speech 5.0 470M TurboCTC**
-   (P1, unassigned/ready to claim) — fast/small non-autoregressive CTC
-   companion (D12); goal prompt
-   [`docs/goals/granite-speech-470m-port.md`](../goals/granite-speech-470m-port.md);
-   checkpoint `ibm-granite/granite-speech-5.0-470m-turboctc@b8e0718e`
-   (multilingual 7 languages, Apache-2.0, 946,311,576 B sha256 `5b569c37…`)
-   prefetched to HF cache 2026-12-25 and sha256-verified (archive/provenance
-   left to the porting agent). Scaffold repo created + pushed
-   2026-12-25: `stellarmuppet/granite-speech-loom` @ `ab7c2ae` (LICENSE,
-   NOTICE, README, docs/porting-notes scaffold; `sources/granite-speech-loom`). Other wave-2 beads (`.7` Cohere 2/Nano, `.8`
-   Nemotron 3.5 Streaming 0.6B, `.9` Qwen3-ASR follow-ons, `.10`
-   Parakeet-Realtime-EOU-120M) remain ready P2 for tandem agents (metadata
-   cached only; prefetch weights when assigned).
+2. **`sw-gra.6` Granite Speech 5.0 470M TurboCTC — CLOSED 2026-12-25**
+   (`porting-granite`; `stellarmuppet/granite-speech-loom` @ `8f2627e`
+   pushed/synced; port `bbce007`/`6b99a39`, optimization `.12.2` `5f967a9`,
+   `.12.1` `087206a`, `.12.3` `2b51e14`, `.12.4` `8f2627e`). Checkpoint
+   `ibm-granite/granite-speech-5.0-470m-turboctc@b8e0718e` archived read-only,
+   checksums 14/14 OK, 0 write bits, manifest record. **Final W7900 204 W
+   warm TTFS p50/p95 (1/8/15/20 s): 7.9/8.2, 14.3/14.7, 30.2/32.4,
+   21.9/23.1 ms; RTF 0.001–0.008; CPU RTF 0.178–0.182; weights 0.95 GB;
+   weighted WER 0.0430 (4 English clips; med_8s 0.10 BF16 filler/word
+   near-tie, long_20s equal to Qwen 0.0278).** First optimization round
+   (`sw-gra.12.1`–`.12.4` closed): small-M padded WMMA tile (short1s
+   31.7→7.9 ms), NT2/MT2 rows-1024 WMMA (~5% long), fused LDS block-rel-pos
+   attention (6.3× isolated), workgroup FFT log-mel (2.93 ms→28.8 µs ~101×).
+   Lead re-ran smoke/boundary/bench under `gpu-lock` at `8f2627e` (7.9/14.7/
+   30.4/22.6 ms p50, WER 0.0430). Granite is 16–19× faster GPU / ~10× CPU /
+   4.3× smaller than optimized Qwen3-ASR-1.7B (no Chinese/52-lang coverage).
+   **Advice:** Qwen stays primary transcript-of-record/multilingual; Granite
+   is the fast English/small-model companion rung; broaden WER beyond 4 clips
+   (+ multilingual spot-check) before making it primary English ASR; defer
+   optional P3 micro-fusions `sw-gra.12.5`–`.12.8` (latency already 10–20×
+   inside budget). Other wave-2 beads (`.7`–`.10`) remain ready P2.
 3. **TTS started**: `sw-tts-nlt.1` Qwen3-TTS port ready once the human pulls
    its checkpoints into HF cache (not yet fetched; command above) and an
    agent claims it; goal prompt written. Kokoro-82M/Chatterbox/etc. TTS
