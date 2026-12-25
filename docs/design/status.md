@@ -132,5 +132,20 @@ cd /home/stella/media-hub-ws
 programs/br/bin/br show sw-dt8        # design bead + comments (closed)
 programs/br/bin/br show sw-fr2        # v0 implementation epic + milestones
 programs/br/bin/br show sw-gra        # ASR ladder epic + children
-programs/br/bin/br ready              # currently sw-fr2.1 (M0) + sw-4fe
+programs/br/bin/br ready              # currently sw-fr2.2 (M1), sw-fr2.3 (M2), sw-4fe
+
+# M0 workspace: toolchain is workspace-local (programs/bin wrappers)
+cd sources/media-hub
+export PATH=/home/stella/media-hub-ws/programs/bin:$PATH
+./scripts/ci.sh                       # fmt + clippy -D warnings + tests (offline)
+# live smoke:
+CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub cargo build
+/home/stella/media-hub-ws/build/media-hub/debug/media-hub serve
+# (another shell) media-hub rpc system.status | system doctor | system shutdown
 ```
+
+See `docs/implementation-notes.md` for crate layout, wire details, CLI/exit
+codes, toolchain setup and M0 deviations. Post-compaction state (2026-12-25):
+M0 (`sw-fr2.1`) closed @ media-hub `b2d4bc3`; root beads committed @
+`0390485`; porting agent on `sw-gra.2`; root `docs/setup.md`/`workspace.toml`
+dirty from the porting agent (`checkpoints/` untracked) — left untouched.
