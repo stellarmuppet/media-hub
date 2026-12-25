@@ -111,10 +111,21 @@ Locked / decided for v0:
     --workers=8 --model=model.json --preset=cpu --listen=127.0.0.1:18082`.
     Recognition ABI 1 `/v1/audio/transcriptions` (WAV/raw PCM, 30 s /
     480000-frame max, language/prompt options); `/v1/models` reports
-    recognition v1. Numbers: weighted WER **0.0323** (GPU=CPU); GPU TTFS
-    p50 **214.9 / 1071.8 / 2455.8 ms** for 2/8/20 s (cold 524.5 / 1078.5 /
-    2439 ms), RTF 0.107/0.134/0.123; CPU RTF 4.70/5.03/4.22; GPU pool peak
-    4.17 GiB (params 4.08 GB + 266 MiB workspace). Limits: 30 s max, cold
+    recognition v1. Baseline numbers: weighted WER **0.0323** (GPU=CPU); GPU
+    TTFS p50 214.9 / 1071.8 / 2455.8 ms for 2/8/20 s, RTF 0.107/0.134/0.123;
+    CPU RTF 4.70/5.03/4.22; GPU pool peak 4.17 GiB. **Optimization pass
+    `sw-gra.11` closed (code `52d2475` + docs/benchmarks `af9ede7`, pushed,
+    validated under `gpu-lock`)**: wave32 BF16 WMMA tiled projections and
+    conv2/conv3 (im2col+GEMM), vectorized single-token GEMV/lm_head, flash
+    decode attention, vectorized norms, 2-stage argmax, portable fallbacks.
+    Final GPU warm TTFS p50/p95 **49.4/49.9, 232.2/233.8, 423.6/424.3 ms**
+    (2/8/20 s; RTF 0.025/0.029/0.021; 4.35x/4.62x/5.80x faster; all buckets
+    meet the ≤250 ms p50 / ≤500 ms p95 target under the 204 W cap); weighted
+    WER unchanged 0.0323 and warm transcripts identical; CPU RTF
+    2.37/1.90/1.72 (2–2.6x faster); Vulkan/RADV smoke+bench pass (152.2/
+    648.8/1481.4 ms warm, 2.8–3.5x slower than native WMMA path; experimental);
+    decode linear/lm_head now HBM-bandwidth-limited (~650–720 GB/s).
+    Limits: 30 s max, cold
     full-context decode (no half-streaming), BF16 near-tie token caveat vs
     F32 reference, x86:scalar compiler gap, task sanitizer unsupported.
     Handoff details in `sw-gra.5` comment + package
