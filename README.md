@@ -25,3 +25,7 @@ archiving, and beads workflow.
 - [HRX / Loom audio serving surface analysis](docs/analysis/loom-audio-serving-surface.md)
 - [Loom upstream WIP inventory (speech, realtime, media, serving)](docs/analysis/loom-upstream-wip-inventory.md)
 - [ASR options and latency estimates (half-streaming, W7900 / RX 9070)](docs/design/asr-options-and-latency.md)
+
+## Guides
+
+- [Model-implementation guide](docs/guides/model-implementation-guide.md) — required process for agents porting audio/speech models (v0: Qwen3-ASR-1.7B on W7900)

@@ -4,7 +4,8 @@ Status: **draft for review** (`sw-dt8`, 2026-12-24). Not yet locked in.
 Companion documents: [Loom serving surface analysis](../analysis/loom-audio-serving-surface.md),
 [Loom upstream WIP inventory](../analysis/loom-upstream-wip-inventory.md),
 [models and prior art survey](model-and-prior-survey.md),
-[ASR options and latency estimates](asr-options-and-latency.md).
+[ASR options and latency estimates](asr-options-and-latency.md),
+[model-implementation guide](../guides/model-implementation-guide.md).
 
 ## 0. The one-page version
 
@@ -808,6 +809,12 @@ is already doing:
 - G7 any service-shape additions (e.g. audio classifier) kept minimal and
   aligned with existing recognition/decision patterns; upstream ABI 3 / takes
   are theirs, not ours.
+
+**Porting process.** Any agent implementing a model port MUST follow the
+[model-implementation guide](../guides/model-implementation-guide.md)
+(asset/archive rules, numerical contract first, C++ authoring rules,
+validation ladder, metrics, definition of done). This is not a suggestion:
+it codifies the Qwen3-Coder-Next port lessons for the Qwen3-ASR-1.7B work.
 
 **Assets and provenance.** Initial needs: Moonshine package + weights;
 Pocket TTS package + stock voice recordings; small test fixtures (synthetic
