@@ -130,6 +130,24 @@ Locked / decided for v0:
   - Goal prompt: [`docs/goals/qwen3-asr-1.7b-port.md`](../goals/qwen3-asr-1.7b-port.md).
   - `sources/qwen3-asr-loom` is owned by `port1` (now pushed/synced at
     `17ff05d`); don't edit without coordinating.
+- **Epic `sw-tts-nlt` — TTS provider ladder (D19/ADR-0006, quality-first nice
+  voices)**: Pocket TTS (`hrx-library/model/kyutai/pocket-tts`, CC-BY-4.0)
+  stays bring-up only. First port bead **`sw-tts-nlt.1`** (P1, unassigned) —
+  port **Qwen3-TTS-12Hz** family (0.6B/1.7B; Base 3 s clone, CustomVoice 9
+  timbres + style/emotion instructions, VoiceDesign natural-language voice;
+  Apache-2.0; 10 languages; 12 Hz speech tokenizer; streaming claimed ~97 ms
+  TTFA) to Loom speech ABI 2. Goal prompt:
+  [`docs/goals/qwen3-tts-port.md`](../goals/qwen3-tts-port.md). Checkpoints
+  (Apache-2.0, ungated, **not yet fetched** 2026-12-25): 1.7B-CustomVoice @
+  `0c0e3051f131…` (4.52 GB), 1.7B-VoiceDesign @ `5ecdb67327fd…` (4.52 GB),
+  1.7B-Base @ `fd4b25438912…` (4.54 GB), 0.6B-CustomVoice @ `85e237c12c02…`
+  (2.50 GB), 0.6B-Base @ `5d83992436ea…` (2.52 GB), Tokenizer-12Hz @
+  `7dd38ad4e9ba…` (0.68 GB). Human cache pull:
+  `.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` (repeat per
+  repo; ~14 GB for all three 1.7B + tokenizer, ~19 GB full family). Other
+  TTS candidates (Kokoro-82M Apache-2.0 fixed-voice light fallback,
+  Chatterbox/Turbo MIT, Supertonic/Ming/VoxCPM2/CosyVoice) to be filed as
+  follow-up beads; bake-off picks the companion voice.
 - **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
@@ -177,12 +195,18 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    Nemotron 3.5 Streaming 0.6B, `.9` Qwen3-ASR follow-ons, `.10`
    Parakeet-Realtime-EOU-120M) remain ready P2 for tandem agents (metadata
    cached only; prefetch weights when assigned).
-3. Advance `sw-4fe` (archive/provenance workflow) — wave-1 checkpoint was
+3. **TTS started**: `sw-tts-nlt.1` Qwen3-TTS port ready once the human pulls
+   its checkpoints into HF cache (not yet fetched; command above) and an
+   agent claims it; goal prompt written. Kokoro-82M/Chatterbox/etc. TTS
+   ports to file as follow-ups; listening bake-off chooses the companion
+   voice.
+4. Advance `sw-4fe` (archive/provenance workflow) — wave-1 checkpoint was
    archived/verified in practice; capture lessons + workflow.
-4. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
+5. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
    "muppet", TTS candidate) — file beads/agents following the
-   model-implementation guide when reached.
-5. Before any Loom upgrade/fork serving change: refresh
+   model-implementation guide when reached (Qwen3-TTS now filed under
+   `sw-tts-nlt.1`).
+6. Before any Loom upgrade/fork serving change: refresh
    `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
    #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
    blocked); engine A stays `loom-serve` HTTP for v0.
