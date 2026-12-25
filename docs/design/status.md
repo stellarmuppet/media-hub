@@ -145,9 +145,11 @@ Locked / decided for v0:
   `7dd38ad4e9ba…` (0.68 GB). Human cache pull:
   `.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` (repeat per
   repo; ~14 GB for all three 1.7B + tokenizer, ~19 GB full family); human
-  download started/finishing 2026-12-25 (CustomVoice/VoiceDesign 1.7B shards
-  present; Base/tokenizer still incoming at repo-creation time — don't
-  disturb cache). Scaffold repo created + pushed 2026-12-25:
+  downloads complete 2026-12-25 — all six snapshots present in HF cache with
+  pinned revisions, expected file sizes, 0 `.incomplete` blobs; sha256
+  spot-check of 1.7B-CustomVoice model/speech_tokenizer matches HF LFS oids
+  (archive/provenance still to be done by porting agent). Scaffold repo
+  created + pushed 2026-12-25:
   `stellarmuppet/qwen3-tts-loom` @ `1801ebd` (LICENSE, NOTICE, README,
   docs/porting-notes scaffold; `sources/qwen3-tts-loom`). Other
   TTS candidates (Kokoro-82M Apache-2.0 fixed-voice light fallback,
