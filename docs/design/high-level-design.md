@@ -52,6 +52,8 @@ Proposed decisions to review:
 | D12 | **Locked for v0.** Primary ASR port target: **Qwen3-ASR-1.7B family** on the W7900 (full-context cold decode first, half-stream cached encoder/KV later); one port also unlocks Confucius4-R2T2, the forced aligner and turn-aware LoRA. **Granite Speech 5.0 470M TurboCTC** as the fast/small companion port; Cohere Transcribe 2 / Nemotron 3.5 Streaming kept as bench alternatives | Cohere Transcribe 2 (top English batch), Nemotron 3.5 ASR Streaming 0.6B (native multilingual streaming), other ports first |
 | D13 | Model engine boundary stays hub-owned (`ModelPlane` / `models` adapter): `loom-serve` HTTP is engine A for v0; a **dedicated audio inference host** (Loom kernels/packages, loom-serve decisions in spirit, hub-owned Unix protocol) is designed-for but **not decided** — triggers in §3.5 | Commit to loom-serve audio internals; build a dedicated host now |
 
+| D14 | **Model ports in v0 target both gfx11 (W7900) and x86-64 CPU (`task` device)** unless a documented infeasibility is approved; portable kernels first, architecture-specific templates only where needed; CPU doubles as the scalar/reference oracle. Latency budgets apply to the W7900; CPU correctness + RTF are reported | GPU-only port; wait for Vulkan |
+
 ## 1. Scope
 
 ### 1.1 Problem
@@ -173,7 +175,7 @@ is ours; upstream requires explicit permission).
 | Media distractions | wake/address/EOU robust to movie dialogue and game audio; tested with distractor fixtures |
 | Audio callback safety | no allocation, locks, or I/O in real-time audio callbacks |
 | Losslessness | no dropped turns; audio/transcript/decision evidence for every turn; replay reproduces decisions |
-| Portability | ML only via Loom; host audio Linux/PipeWire; no CUDA/ROCm SDK dependency; Vulkan-spike documented |
+| Portability | ML only via Loom; host audio Linux/PipeWire; no CUDA/ROCm SDK dependency; model ports compile and pass correctness on gfx11 and x86-64 CPU (`task`), arch-specific paths isolated; Vulkan-spike documented |
 | Dependencies | small, locked Cargo dependency set; no framework stack; each addition justified in review |
 
 ### 1.5 Surfaces
@@ -804,8 +806,11 @@ is already doing:
 - G5 quality ASR/TTS ports: Qwen3-ASR-1.7B family (Confucius4-R2T2), Nemotron
   3.5 ASR Streaming 0.6B, Cohere Transcribe 2 / Granite Speech 5.0, Qwen3-TTS;
   multilingual.
-- G6 Vulkan/SPIR-V validation and CPU (`task`) ports where needed (upstream is
-  hardening Vulkan; track #3692 and Vulkan branches).
+- G6 Portability: **v0 model ports must also compile and pass correctness on
+  x86-64 CPU (`--device=task`)**, not just gfx11 — isolated arch-specific
+  kernels with a portable/scalar reference path, CPU as numeric oracle (D14);
+  Vulkan/SPIR-V validation later (upstream is hardening it; track #3692 and
+  Vulkan branches).
 - G7 any service-shape additions (e.g. audio classifier) kept minimal and
   aligned with existing recognition/decision patterns; upstream ABI 3 / takes
   are theirs, not ours.
@@ -835,7 +840,7 @@ locks this design):
 | **M3 Turn loop v0** | PTT + turn controller; pre-roll + utterance buffer; VAD/EOU commit + timeout; full-context transcription at commit; chat SSE; phrase chunker; TTS streaming; barge-in generations; conversation state; trace + replay | Scripted e2e: fixture audio → hub (sim audio backend) → Loom fixture servers passes in CI; live PTT conversation with local models; barge-in cuts audio and next turn's prompt contains spoken prefix; `trace last` shows stage timings | M1, M2 |
 | **M4 Decisions + always-on** | SystemOne wrapper + template/threshold config; port a decision model package to Loom; Smart Turn v3 and/or text EOU; VAD/activity model; wake word in Loom; RNNoise; `decide`, `monitor`, `signal analyze` | Wake word starts session; EOU decision logged with probabilities and beats fixed timeout on fixtures; backchannel vs interrupt fixtures; denoise toggle changes ASR input (A/B logged); decision fallbacks tested | M3 |
 | **M5 Agents + content routing** | `AgentSession` trait + companion session + one external adapter; submissions, status, announcements; content bus virtual sink; duck rules for content vs response/sfx; SFX assets; `agents.*` CLI | Voice "ask <agent> …" creates session and acknowledges; completion announcement queued/announced by policy; music through `media_hub.content` ducks −12 dB during response and restores; cancel/timeout tests | M3 |
-| **M6 Surfaces + portability + quality models** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; first ASR quality port (Qwen3-ASR family / Confucius4-R2T2 or Nemotron 3.5 Streaming) with verify-late final comparison; model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; Vulkan smoke of ASR/TTS packages documented; WER/latency comparison (Moonshine vs quality target) recorded; clean-machine deployment runbook | M4, M5 |
+| **M6 Surfaces + portability + quality models** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; first ASR quality port (Qwen3-ASR family / Confucius4-R2T2 or Nemotron 3.5 Streaming) on **gfx11 + x86-64 CPU (`task`)** with verify-late final comparison; model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; ASR quality port: gfx11 WER/TTFS recorded, CPU smoke passes with matching transcripts and CPU RTF recorded (or approved infeasibility); Vulkan smoke of ASR/TTS packages documented; clean-machine deployment runbook | M4, M5 |
 
 **Testing strategy**
 

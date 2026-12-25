@@ -153,6 +153,12 @@ never let a dictation-oriented streaming decoder dictate the architecture.
 target, on the W7900 (48 GB). RX 9070 16 GB sizing/Vulkan is deferred; the
 Granite 470M / Cohere / Nemotron bench candidates stay as later alternatives.
 
+**Targets (D14):** the port must compile and pass correctness on **gfx11
+(W7900) and x86-64 CPU (`--device=task`, `--target=x86:avx2`)** unless an
+infeasibility is documented and approved. The TTFS numbers in §3 are gfx11
+targets only; CPU serves correctness, reference-oracle, and no-GPU test
+utility, and its RTF/latency is reported separately.
+
 Why it is the attractive option:
 
 - **Quality/coverage fit.** Apache-2.0; 52 languages/dialects; 5.76% avg

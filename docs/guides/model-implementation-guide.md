@@ -36,6 +36,16 @@ design decisions disagree, the design docs win — and you update this guide.
   host-agnostic and upstream-compatible so a dedicated audio inference host
   (design §3.5, D13) or upstream continuing/realtime transport can host the
   same package later.
+- **Targets (D14): both gfx11 and x86-64 CPU.** The port MUST compile and pass
+  correctness on **gfx11 (W7900, `amdgpu://1`, compile
+  `--target=amdgpu:gfx11-generic`) AND x86-64 CPU (`--device=task`,
+  `--pool_backing=fixed`, compile `--target=x86:avx2`; scalar baseline
+  `x86:scalar`)** unless a specific infeasibility is documented and approved
+  (§6.4). Write portable Loom code first; isolate architecture-specific
+  templates/paths only where measurements require them, and keep the CPU path
+  as the scalar/reference oracle. Performance budgets (§2) apply to the
+  W7900; CPU correctness is required and its RTF/latency is reported, not
+  held to the TTFS target.
 - **Metrics that matter:** WER on our fixture set and **TTFS** = last audio
   sample → final transcript text available. Budget target on the W7900:
   **≤ 250 ms p50 / ≤ 500 ms p95** at concurrency 1 (validate; see
@@ -273,15 +283,59 @@ SDK wheel/venv/staged server after any compiler-facing fork commit.
   (`huggingface-json`), not filenames; `prepare_request` validates
   language/prompt/temperature and rejects what it can't implement.
 
+### 6.4 Architecture portability: gfx11 + CPU by default
+
+The dual-target requirement is deliberate: it keeps the model generic and
+makes the CPU path a living reference oracle for GPU numerics.
+
+- **Generic first.** Express model math in portable Loom C++ (vector ops,
+  loops, views, templates) and query target facts where behavior depends on
+  the device (`loom::target::execution::unit_count()`, target profiles) rather
+  than assuming gfx11 thread/wave/occupancy properties. Shared paths MUST NOT
+  contain inline target-low assembly or AMDGPU-only descriptor tricks.
+- **Architecture-specific only where needed.** When a kernel needs gfx11 tuning
+  (workgroup shape, occupancy cliffs, subgroup reductions, vector width), put
+  it behind a clearly named template/helper/profile and keep a portable
+  fallback. x86-64 CPU paths (`x86:avx2`/`x86:scalar`) may use vector
+  templates for speed, but the scalar/portable path MUST remain buildable and
+  correct so it can serve as the differential oracle.
+- **Same contract everywhere.** Both targets preserve the numerical contract
+  (§5): precision, accumulation order, rounding, layout. Tests assert the same
+  exact/reference values on both devices; GPU vectorized/tiled paths are
+  validated differentially against the portable/scalar reference.
+- **CPU build/run basics.** Compile kernels with `--target=x86:avx2` (and
+  `x86:scalar` for the baseline); run kernel tests with `--device=task`; serve
+  with `loom-serve --device=task --pool_backing=fixed --model=model.json
+  --preset=<preset>` (CPU kernels share the task executor; `--workers` sizes
+  it). CPU timing/RTF and memory are recorded; do not assume GPU pool/kernel
+  settings carry over (use whatever pool/memory budget is appropriate, e.g.
+  `--pool_backing=fixed`).
+- **Feasibility escape hatch (MUST be explicit).** If a kernel or modality
+  genuinely cannot be supported on CPU within reasonable effort (missing Loom
+  lowering, unsupported op, impractical runtime), do NOT silently drop it:
+  record what fails (compiler error/measurement), which kernels are affected,
+  the proposed alternative, and your estimate in `docs/porting-notes.md`, and
+  comment on the bead for a human decision. A control-only CPU path is not
+  "CPU supported" unless approved. Decided exceptions are recorded in the
+  porting notes and README (known limits).
+- **CI utility.** CPU kernel tests and CPU `loom-serve` smoke checks can run
+  without the GPU; keep them scripted (`test/run_loom_unit.py --device=task`,
+  smoke scripts against a `--device=task` server) so regressions are caught
+  early. media-hub's CI conformance uses Loom's deterministic CPU fixtures
+  (`loom/src/loom/serve/fixture/{recognition,speech,decision}`) and does not
+  require the ported weights.
+
 ## 7. Validation ladder (MUST run in order; evidence in porting-notes)
 
 The qwen lesson: "test exact expected values and guard rows, not just runs".
 
-1. **Static/compile:** every root compiles for `amdgpu:gfx11-generic`;
-   control roots compile for `vm:core`; card imports cleanly; compile report
-   shows **0 warnings / 0 errors**. Inspect compile reports (VGPR/SGPR/occupancy/
-   code size) before/after changes.
-2. **Kernel unit suite:** `check.case` tests per kernel group:
+1. **Static/compile:** every root compiles for `amdgpu:gfx11-generic` **and**
+   the x86-64 CPU target (`x86:avx2`, plus `x86:scalar` baseline where
+   feasible); control roots compile for `vm:core`; card imports cleanly;
+   compile reports show **0 warnings / 0 errors** for both targets. Inspect
+   compile reports (VGPR/SGPR/occupancy/code size) before/after changes.
+2. **Kernel unit suite (both targets):** run the suite on `amdgpu://1` **and**
+   `--device=task`. `check.case` tests per kernel group:
    exact numerics (`check.expect.bitwise`) against reference/oracle, fused vs
    sequential bitwise equality, differential tests vs original kernels,
    layout/cache/sealing roundtrips, full-capacity + guard rows + tail guards
@@ -294,9 +348,9 @@ The qwen lesson: "test exact expected values and guard rows, not just runs".
    with production-shape configs on an idle GPU (batch-32, ≥50 samples),
    median/p50 before/after; verify no occupancy regression; don't benchmark
    while any server is resident.
-4. **Full model on a test server:** serve `model.json --preset=…` with
-   `amdgpu://1`, record warmup time (disk-bound; minutes are normal for big
-   host banks), check `/v1/status` (`registration: ready`,
+4. **Full model on a test server (GPU and CPU):** serve `model.json
+   --preset=…` with `amdgpu://1`, record warmup time (disk-bound; minutes are
+   normal for big host banks), check `/v1/status` (`registration: ready`,
    `parameters.primary.phase: ready`, `host_bytes`/`reserved_bytes`/pool
    committed+peak). Run a stdlib-only `smoke_*.py` (correct outputs on known
    audio fixtures; negative/edge cases; concurrency rows if supported) and
@@ -304,17 +358,23 @@ The qwen lesson: "test exact expected values and guard rows, not just runs".
    wrong reduction stride once produced a `'!'` completion at capacity and
    poisoned later requests). Include a long-input/chunked case. For v0 ASR:
    known transcripts, empty/silence, max-length and over-limit rejection.
-5. **Quality + latency on W7900 (concurrency 1):** WER against reference
-   transcripts on a fixture set covering short quips (2 s), typical questions
-   (5–10 s), long utterances (20 s), sideband-mic audio and distractors; TTFS
-   p50/p95 per length bucket (last audio sample → final transcript), cold and
-   warm; record peak host/device memory. The media-hub bench lives in the hub
+   **Repeat smoke on the CPU engine** (`loom-serve --device=task
+   --pool_backing=fixed --model=model.json --preset=<preset>`); outputs must
+   match gfx11 within the documented tolerance; record CPU latency/RTF and
+   memory.
+5. **Quality + latency on W7900 (concurrency 1), plus CPU RTF:** WER against
+   reference transcripts on a fixture set covering short quips (2 s), typical
+   questions (5–10 s), long utterances (20 s), sideband-mic audio and
+   distractors — evaluated on both targets (quality must match); TTFS p50/p95
+   per length bucket (last audio sample → final transcript) on the W7900, cold
+   and warm; record peak host/device memory and CPU RTF/latency. The media-hub bench lives in the hub
    (`models bench asr` when available); until then commit the script in the
    model repo and note the command. Compare against the Moonshine bring-up
    baseline and the `asr-options-and-latency.md` budget.
 6. **Record:** append a dated validation section to `docs/porting-notes.md`
-   with commits, device, pool, kernel params, power cap, kernel counts/tests,
-   smoke/boundary results, WER/TTFS numbers, memory, warmup, and caveats.
+   with commits, targets (gfx11 + CPU), pool, kernel params, power cap, kernel
+   counts/tests, smoke/boundary results for both targets, WER/TTFS numbers, CPU
+   RTF, memory, warmup, and caveats (including any approved target exception).
    Re-run smoke/boundary on the promoted/live deployment. "Ran without error"
    is not correctness evidence.
 
@@ -325,8 +385,11 @@ Templates (adapt names to the package; qwen uses `smoke_chat.py` /
 # compile check + report (per root; qwen example)
 loom-compile <module> --target=amdgpu:gfx11-generic --root=@<kernel> \
   --config=... --format=amdgpu-hsaco --compile-report=summary --compile-report-output=report.json
+loom-compile <module> --target=x86:avx2 --root=@<kernel> \
+  --config=... --compile-report=summary --compile-report-output=report-cpu.json
 # kernel unit suite (links sources -> ignored bytecode libs; one GPU process at a time)
 python3 test/run_loom_unit.py --device=amdgpu://1
+python3 test/run_loom_unit.py --device=task          # CPU target (same tests)
 # isolated kernel benchmark
 loom-benchmark --device=amdgpu://1 --measure=dispatch_complete --benchmark=@<bench> --batch-size=32 --max-batches=50
 # test server
@@ -335,6 +398,9 @@ loom-serve --device=amdgpu://1 --pool_backing=elastic --memory_bytes=<N>gib \
 # live checks
 python3 test/smoke_<kind>.py --url http://127.0.0.1:18080
 python3 test/<kind>_boundary.py --url http://127.0.0.1:18080
+# CPU engine smoke
+loom-serve --device=task --pool_backing=fixed --model=model.json --preset=<preset> --listen=127.0.0.1:18081
+python3 test/smoke_<kind>.py --url http://127.0.0.1:18081
 ```
 
 For an official-library-style package (Bazel), use the hrx-library flow
@@ -362,6 +428,10 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
   repetition before you claim a win.
 - Keep old (oracle) kernels for differential comparisons; record memory before
   and after optimization to prove no regressions.
+- **Report gfx11 and CPU separately.** W7900 numbers are the latency target;
+  CPU results (RTF, latency at concurrency 1, memory) are recorded in their
+  own rows. Never blend them or trade away CPU correctness/reference-path
+  availability for GPU speed.
 - GPU-specific tradeoffs (register pressure, branch placement, occupancy) MUST
   be verified on the actual target card — do not generalize from another GPU
   or from synthetic data alone.
@@ -418,6 +488,10 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
   third-party quants; never reset/replace a checkout.
 - Don't run microbenchmarks next to a live server; don't re-enable
   `loom-serve-live.service`; don't touch other agents' checkouts.
+- Arch-specific paths stay isolated behind templates/profiles; portable/CPU
+  reference path stays buildable and tested; no inline target-low asm in shared
+  code; an infeasible CPU target is an explicit documented decision, never a
+  silent omission.
 
 ## 11. Definition of done (MUST checklist)
 
@@ -434,14 +508,22 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
 - [ ] Programs implement the recognition contract (continuing F32 PCM, EOF,
       typed transcript/activity events, input credit, retirement); C++ authoring
       rules followed; any Loom IR kept for stated reasons.
-- [ ] Compile report 0 warnings/errors for target (and control roots for
-      `vm:core`); unit suite passes (exact/boundary/guard/differential);
+- [ ] Compile reports 0 warnings/errors for **both** `amdgpu:gfx11-generic`
+      and x86-64 CPU (`x86:avx2`, scalar baseline where feasible; control
+      roots for `vm:core`); unit suite passes (exact/boundary/guard/
+      differential) on `amdgpu://1` **and** `--device=task`;
       `--sanitizer=access` on changed suites.
+- [ ] Architecture-specific paths isolated behind templates/profiles; CPU or
+      portable reference path present and tested; any infeasibility documented
+      and human-approved in `docs/porting-notes.md` + bead.
 - [ ] Isolated kernel benchmarks + compile-report comparison recorded.
 - [ ] Test-server smoke, boundary ±capacity, long-input, cancel/disconnect
-      pass; `/v1/status` ready + memory/warmup recorded.
-- [ ] WER on fixture set (short/long/sideband/distractor) and TTFS p50/p95 at
-      concurrency 1 on W7900 recorded vs budget and vs Moonshine baseline.
+      pass on gfx11, and smoke passes on CPU (`--device=task
+      --pool_backing=fixed`) with matching outputs; `/v1/status` ready +
+      memory/warmup recorded.
+- [ ] WER on fixture set (short/long/sideband/distractor) on both targets,
+      TTFS p50/p95 at concurrency 1 on W7900 (vs budget and Moonshine
+      baseline), and CPU RTF/latency recorded.
 - [ ] `docs/porting-notes.md` Validation record dated with commits, device,
       pool, config, numbers, caveats; README requirements/serving/tests/
       benchmarks/known limits/attribution complete.
@@ -485,8 +567,8 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
 
 ```markdown
 ### <YYYY-MM-DD>, model @ <sha>, hrx-system @ <sha>, <device/pool/limits>
-- compile: <N> kernels, 0 warnings/errors; control roots vm:core OK
-- unit: <N> check.case checks pass; sanitizer: <suites>
+- targets: amdgpu:gfx11-generic OK (<N> kernels, 0 warn/err); x86:avx2 OK; control roots vm:core OK
+- unit: <N> check.case checks pass on amdgpu://1 and task; sanitizer: <suites>
 - server: registration=ready, parameters=ready; host_bytes=…; reserved=…;
   pool committed/peak=…; warmup=…
 - smoke/boundary: <commands> pass; <cases>
