@@ -144,7 +144,12 @@ Locked / decided for v0:
   (2.50 GB), 0.6B-Base @ `5d83992436ea…` (2.52 GB), Tokenizer-12Hz @
   `7dd38ad4e9ba…` (0.68 GB). Human cache pull:
   `.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` (repeat per
-  repo; ~14 GB for all three 1.7B + tokenizer, ~19 GB full family). Other
+  repo; ~14 GB for all three 1.7B + tokenizer, ~19 GB full family); human
+  download started/finishing 2026-12-25 (CustomVoice/VoiceDesign 1.7B shards
+  present; Base/tokenizer still incoming at repo-creation time — don't
+  disturb cache). Scaffold repo created + pushed 2026-12-25:
+  `stellarmuppet/qwen3-tts-loom` @ `1801ebd` (LICENSE, NOTICE, README,
+  docs/porting-notes scaffold; `sources/qwen3-tts-loom`). Other
   TTS candidates (Kokoro-82M Apache-2.0 fixed-voice light fallback,
   Chatterbox/Turbo MIT, Supertonic/Ming/VoxCPM2/CosyVoice) to be filed as
   follow-up beads; bake-off picks the companion voice.
@@ -191,7 +196,9 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    checkpoint `ibm-granite/granite-speech-5.0-470m-turboctc@b8e0718e`
    (multilingual 7 languages, Apache-2.0, 946,311,576 B sha256 `5b569c37…`)
    prefetched to HF cache 2026-12-25 and sha256-verified (archive/provenance
-   left to the porting agent). Other wave-2 beads (`.7` Cohere 2/Nano, `.8`
+   left to the porting agent). Scaffold repo created + pushed
+   2026-12-25: `stellarmuppet/granite-speech-loom` @ `ab7c2ae` (LICENSE,
+   NOTICE, README, docs/porting-notes scaffold; `sources/granite-speech-loom`). Other wave-2 beads (`.7` Cohere 2/Nano, `.8`
    Nemotron 3.5 Streaming 0.6B, `.9` Qwen3-ASR follow-ons, `.10`
    Parakeet-Realtime-EOU-120M) remain ready P2 for tandem agents (metadata
    cached only; prefetch weights when assigned).
