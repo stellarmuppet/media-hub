@@ -147,7 +147,54 @@ transcript. In Loom terms: port/keep utility signal models as activity or
 small classifier outputs (CPU or GPU), keep the transcript path separate, and
 never let a dictation-oriented streaming decoder dictate the architecture.
 
-## 6. Open decisions this note feeds
+## 6. Recommendation: Qwen3-ASR-1.7B as the primary ASR port target
+
+Why it is the attractive option:
+
+- **Quality/coverage fit.** Apache-2.0; 52 languages/dialects; 5.76% avg
+  English WER on the Open ASR leaderboard (top tier, behind only Cohere
+  Transcribe 2's claimed 4.97%); language identification; 1.7B and 0.6B
+  variants (0.6B + 300M encoder is ~1.5–2 GB BF16, 1.7B + 300M encoder ~4 GB).
+- **Architecture fit for our metric.** The AuT encoder uses 1–8 s dynamic
+  attention windows and the decoder is a plain Qwen3 LLM: it is the one family
+  where half-streaming (cached encoder blocks + decoder KV, single final at
+  commit) gives a large TTFS cut, and where DEVL-style draft verification
+  already has published exactness results (22–26 ms at 64 streams, A100).
+  Cold full-context decode at commit is already inside the W7900 budget
+  (~150–300 ms p50 estimated).
+- **Loom leverage and ecosystem.** Loom already has Qwen text-model packages
+  and kernels; the port adds the AuT encoder + projector + streaming/offline
+  modes. One port also unlocks Confucius4-R2T2 (stable-prefix checkpoint),
+  the Qwen3-ForcedAligner-0.6B (word timestamps), the turn-aware Qwen3-ASR
+  LoRA recipe (arXiv:2609.04225) and the 0.6B light variant. No Qwen3-ASR
+  package or port is currently in flight in `ROCm/hrx-loom-library` (checked
+  2026-12-24), so the port is ours to define.
+- **Not dictation-dependent.** Its streaming-mode caveats (official streaming
+  re-encodes; chunked mode degrades; CPU is not real-time) do not matter for
+  the cold-upload / half-stream single-final path on GPU.
+
+Caveats to keep honest:
+
+- Not the absolute English WER leader: Cohere Transcribe 2 (4.97%, offline,
+  14 languages, 2.15B / 450M Nano) stays as the quality-batch bench target.
+- Port effort is real: conv/transformer audio encoder with windowed attention,
+  Fbank front end, projector, Qwen3 decode, and later cached-prefix state.
+  Granite Speech 5.0 470M TurboCTC (encoder + CTC head, no decoder loop) is a
+  much simpler port and a good second candidate for the 16 GB RX 9070 and as
+  the first exercise of our audio-model porting pipeline.
+- Half-streaming latency needs a continuing-audio path + engine cache
+  retention; the M2 baseline is cold `/v1/audio/transcriptions`.
+- RX 9070 16 GB: 4 GB ASR + TTS + decision leaves ~8–9 GB for chat; quantize
+  the 1.7B (Q8/Q4) or use the 0.6B variant / Granite 470M if tight.
+- Validate on our own audio (sideband mic, short quips, movie-chatter
+  distractors): WER and TTFS p50/p95 via `models bench asr` before locking.
+
+Suggested M2 sequence: port Qwen3-ASR-1.7B cold (recognition service, finite
+upload) and bench TTFS + WER on W7900; in parallel or next, port Granite 470M
+TurboCTC as the fast/small comparison; add half-stream caching when a
+continuing-audio path (upstream realtime/continuing work) is available.
+
+## 7. Open decisions this note feeds
 
 - Pick the default W7900 ASR: Qwen3-ASR-1.7B (half-stream target) vs Cohere
   Transcribe 2 (cold) vs Granite 470M TurboCTC (fast) — decided by the M2

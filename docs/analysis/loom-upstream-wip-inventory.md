@@ -54,6 +54,19 @@ Older `users/benvanik/*` branches (`loom/id4`, `loom/kernel-anatomy`,
 observability, etc.) are compiler/runtime/text/GPU work outside the speech
 surface; ignore for audio decisions.
 
+## 3b. Model library (`ROCm/hrx-loom-library`) WIP — checked 2026-12-24
+
+`main` = `8966651c`. Open PRs: #140 `users/benvanik/library/text-speech-foundation`
+(draft, "Share expert paging across sparse text and streaming speech"), #135
+`fix/pocket-tts-english-2026-10` (Pocket TTS English checkpoint update, open),
+#134 Octave KV cache format motif, #132 `muse-glimmer-landing` (Inkling 2 Mini /
+Muse Glimmer 30B), #138 publisher tokenizers, #126 image cards. Branches include
+`users/benvanik/fish-drama-3` (speech experiments). Merged audio-relevant:
+#112 `[Moonshine] Specialize portable kernels for the selected GPU`.
+
+**No Qwen3-ASR (or other new ASR) port is in flight** — the lane is ours.
+Also no utility-model packages (VAD/wake word/turn/signal) in flight.
+
 ## 4. Do ourselves / hack around / wait
 
 | Capability | Upstream plan | State | Hub call |

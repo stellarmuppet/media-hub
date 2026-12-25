@@ -48,6 +48,7 @@ Proposed decisions to review:
 | D9 | Surfaces: local PipeWire in v0; WebSocket surface protocol for remote/discrete devices; WebRTC later | Wyoming compatibility; WebRTC from day one |
 | D10 | Media/AV is deferred but stream kinds, surface capabilities, and routing are typed so video/capture can be added later | Design only for audio |
 | D11 | Utterance-level, full-context (bidirectional) ASR at commit is the transcript of record; dictation metrics are not goals; a streaming model, if used, is only a control sensor for turn-taking/address/barge-in | Streaming ASR with stable user-visible partials (dictation/caption style) |
+| D12 | Primary ASR port target: **Qwen3-ASR-1.7B family** (full-context cold decode first, half-stream cached encoder/KV later); one port also unlocks Confucius4-R2T2, the forced aligner and turn-aware LoRA. **Granite Speech 5.0 470M TurboCTC** as the fast/small companion port; Cohere Transcribe 2 / Nemotron 3.5 Streaming kept as bench alternatives | Cohere Transcribe 2 (top English batch), Nemotron 3.5 ASR Streaming 0.6B (native multilingual streaming), other ports first |
 
 ## 1. Scope
 
