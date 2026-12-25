@@ -82,11 +82,26 @@ Locked / decided for v0:
   - `sw-fr2.6` M5 Agents + content routing (after M3)
   - `sw-fr2.7` M6 Surfaces + portability + quality models (after M4, M5)
 - **Epic `sw-gra` — ASR ladder model ports**:
-  - **wave 1 complete (2026-12-25)**: `sw-gra.1`–`.5` all closed by `port1`.
-    Package repo `sources/qwen3-asr-loom` local `main` @ `b8813a0` (code
-    `76865c2`, validation `db947e2`, offline-fetch `91f867a`, handoff
-    checklist `b8813a0`); **push left to human** (GitHub read-only policy;
-    remote `stellarmuppet/qwen3-asr-loom`; no upstream writes). Checkpoint
+  - **wave 1 complete (2026-12-25), independently verified by lead**:
+    `sw-gra.1`–`.5` all closed by `port1`. Package repo
+    `sources/qwen3-asr-loom` `main` @ `17ff05d`, clean, **pushed**
+    (`origin/main` = `17ff05d`; head adds self-measured benchmark/host docs;
+    code `76865c2`, validation `db947e2`, offline-fetch `91f867a`, handoff
+    `b8813a0`, benchmarks `17ff05d`). Lead verification re-ran: Loom unit
+    checks 8 cases on GPU 1 and CPU (`amdgpu://1`, `task`/`x86:avx2`);
+    GPU access-sanitizer unit pass; GPU `loom-serve` smoke + boundary pass;
+    GPU bench (warm=5) WER 0.0323, warm TTFS p50 212.8 / 1060.3 / 2431.7 ms
+    for 2/8/20 s (matches claimed 214.9/1071.8/2455.8 within run variance;
+    short cold 689.8 vs 524.5 this run); CPU `loom-serve` smoke + boundary
+    pass (115 s + 104 s); compile evidence reports 73 gfx11 + 73 x86 OK,
+    6 VM control OK, 1 expected `qwen_asr_enc_layernorm_scalar`
+    FAILED_PRECONDITION for the documented `x86:scalar` compiler gap
+    (LOWERING/034; `x86:avx2` is the validated CPU target — human should
+    explicitly accept this §6.4 exception or request a follow-up); checkpoint
+    sha256 checksums, read-only archive and manifest verified; no weights/
+    tokenizer tracked. Root `docs/setup.md`/`workspace.toml` provenance edits
+    + `checkpoints/` remain uncommitted/untracked from the porting agent.
+    Checkpoint
     `Qwen/Qwen3-ASR-1.7B@7278e1e7` archived read-only under
     `/archive/checkpoints/huggingface/Qwen/Qwen3-ASR-1.7B/7278e1e7…/`;
     tokenizer `Qwen/Qwen3-ASR-1.7B-hf@bcd2b5b7`.
@@ -104,15 +119,17 @@ Locked / decided for v0:
     F32 reference, x86:scalar compiler gap, task sanitizer unsupported.
     Handoff details in `sw-gra.5` comment + package
     `docs/porting-notes.md`/`README.md`; provenance in workspace
-    `docs/setup.md`/`workspace.toml` (porting-agent dirty files).
+    `docs/setup.md`/`workspace.toml` (porting-agent dirty files; review +
+    commit). Minor drift: handoff checklist commit list omits `17ff05d`
+    (benchmark/host docs added after handoff).
   - **wave 2 ready now (`sw-gra.6`–`.10`, unassigned; split across tandem
     agents, one repo per port, follow the model-implementation guide)**:
     `.6` Granite Speech 5.0 470M TurboCTC, `.7` Cohere Transcribe 2 family,
     `.8` Nemotron 3.5 ASR Streaming 0.6B, `.9` Qwen3-ASR follow-ons
     (0.6B/Confucius4-R2T2/ForcedAligner), `.10` Parakeet-Realtime-EOU-120M.
   - Goal prompt: [`docs/goals/qwen3-asr-1.7b-port.md`](../goals/qwen3-asr-1.7b-port.md).
-  - Do not edit `sources/qwen3-asr-loom` (owned by `port1`; human still
-    needs to push it).
+  - `sources/qwen3-asr-loom` is owned by `port1` (now pushed/synced at
+    `17ff05d`); don't edit without coordinating.
 - **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
@@ -148,7 +165,7 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    utterance-upload recognizer, optional control-sensor streaming/#2056
    spike. After M2, M3 (`sw-fr2.4`) unblocks. The Qwen3-ASR-1.7B package is
    now available for the M2 live/GPU Loom tests (serving commands above;
-   ask human to push `sources/qwen3-asr-loom` to attach remote).
+   repo pushed/synced at `17ff05d`).
 2. **Wave-2 ASR ports ready** (`sw-gra.6`–`.10`): assign to tandem agents
    (one repo per port; reuse wave-1 package as template; validate gfx11 +
    CPU per guide §11; no upstream writes; weights stay in /archive).
@@ -191,8 +208,9 @@ deviations. Post-compaction state (2026-12-25): M0 (`sw-fr2.1`) closed @
 media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed @ `3c86738` + fixes `c8ccd91`
 (content prebuffer/playback ring/underrun counter) + docs `fa83815` (VOID
 loopback clean); 90 tests pass via `./scripts/ci.sh`; wave-1 ASR port
-(`sw-gra.1`–`.5`) closed by `port1`, `sources/qwen3-asr-loom` local @
-`b8813a0` awaiting human push; wave-2 `sw-gra.6`–`.10` ready; root
+(`sw-gra.1`–`.5`) closed by `port1` and independently verified by lead,
+`sources/qwen3-asr-loom` @ `17ff05d` pushed (`origin/main` synced); wave-2
+`sw-gra.6`–`.10` ready; root
 `docs/setup.md`/`workspace.toml` dirty + `checkpoints/` untracked from the
 porting agent — left untouched. System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
