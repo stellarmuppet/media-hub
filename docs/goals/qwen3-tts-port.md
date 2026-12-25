@@ -126,34 +126,151 @@ weights/tokenizer files).
   needed); if the same compiler gap blocks this port, document it in
   `docs/porting-notes.md` and confirm rather than silently dropping it.
 
+## Verification procedure (prescriptive — TTS is not verifiable by numerics alone)
+
+TTS cannot be reduced to sample-exact waveform equality or WER alone:
+sampling/codec/phase differences break bitwise audio comparison, and ASR
+loop-back measures intelligibility, not whether a voice is pleasant. Use all
+five tiers below, record every result in `docs/porting-notes.md` with commands
+and numbers, and do not claim PASS from a single tier.
+
+### V1. Reference-oracle numeric parity (per stage; dev-time Python oracle)
+
+Pin and record the reference stack (upstream `QwenLM/Qwen3-TTS` commit /
+`qwen-tts` version + transformers version + checkpoint revisions). Never
+commit weights; small expected arrays/IDs may live in git-ignored scratch or
+be checked on demand.
+
+- **Prompt/text tokenizer:** token-ID exact vs the HF processor for fixed lines
+  (English + one other language; with/without language/instruct; CustomVoice,
+  VoiceDesign, Base templates); byte/token-exact.
+- **Conditioning:** CustomVoice speaker embeddings, VoiceDesign instruction
+  embeddings, and Base voice-clone prompt features
+  (`create_voice_clone_prompt` with ref audio + ref transcript;
+  `x_vector_only_mode` variant) vs reference within documented BF16/precision
+  tolerances (report max/mean abs error).
+- **TTS transformer:** for short fixed prompt/voice/seed cases, compare
+  prefill logits and greedy/fixed-seed generated codec token IDs vs
+  reference. Require exact argmax/token match or document BF16 near-tie
+  agreement (logit deltas/top-k); record every divergence.
+- **Speech tokenizer/codec decoder:** feed the same fixed codec-token
+  sequence into both decoders; compare 24 kHz waveforms aligned to reference
+  with meaningful tolerances — e.g. SI-SDR/SNR, log-mel spectral distance
+  (L1/L2 per frame), STFT correlation — and state why the tolerance is
+  appropriate. Sample-exact equality is not required if phase/FFT
+  implementation differs, but per-stage error must be bounded and explained.
+- **Determinism:** same seed/prompt/voice repeated on the same target must
+  produce bit-identical token IDs and PCM in the deterministic test mode. If
+  stochastic sampling makes that impossible without a seed, add a
+  deterministic mode for tests and document it.
+- **Cross-target parity:** same input/seed on gfx11 (`amdgpu://1`) and CPU
+  (`task`/`x86:avx2`) must yield identical codec token IDs in deterministic
+  mode (or quantify any BF16 near-tie divergences); normalized ASR-loop
+  transcripts must match.
+
+### V2. Kernel / ABI / format correctness (must pass)
+
+- Guide §11 ladder: compile reports 0 warnings/errors both targets; kernel
+  unit tests (small shapes + boundary rows, versus F32 reference) + GPU
+  access sanitizer; isolated kernel benchmarks on idle GPU.
+- `smoke_tts.py` + `tts_boundary.py` on GPU and CPU against `loom-serve`:
+  `/v1/models` reports the speech service/version/voices; synthesize via
+  `POST /v1/audio/speech` (`response_format: "pcm"`, 24 kHz mono PCM16);
+  voice upload via `POST /v1/audio/voices` (speech ABI 2); streaming blocks
+  and EOF; empty text, UTF-8/emoji/multilingual text, long text near/over
+  limit, unsupported voice/instruct, disconnect/cancel mid-stream, voice
+  slot reuse/capacity; direct card + `loom-fetch`-materialized card verified.
+- Output-file contract checks on every generated WAV: declared 24 kHz mono
+  PCM16 geometry, non-empty, plausible duration vs text length, peak ≤ -1 dBFS
+  (no clipping), no DC offset, no stuck repeats/truncation, report leading/
+  trailing silence; streaming blocks concatenated must match non-streaming
+  output (or document the block geometry/tolerance); cancellation stops audio
+  promptly.
+
+### V3. ASR loop-back (objective intelligibility / catastrophic-error gate)
+
+ASR-in-the-loop is the objective intelligibility gate, **not** a quality or
+prettiness metric. Use the pinned Qwen3-ASR-1.7B Loom package
+(`sources/qwen3-asr-loom`; serve with `/v1/audio/transcriptions` on GPU or
+CPU); optionally cross-check a subset with Granite Speech once ported.
+
+- Versioned manifest `test/tts_cases.json` (~20–40 English lines):
+  (a) short quips + companion "shit-talking friend" banter, (b) numbers/dates/
+  names/abbreviations/punctuation/contractions, (c) style/emotion instruct
+  prompts for CustomVoice/VoiceDesign, (d) long bounded replies near hub caps
+  (~600 chars / ~20 s, multi-phrase chunks), (e) Base voice-clone with a
+  repo-usable reference clip (keep fixture licensing clean), (f) one
+  non-English line if cheap.
+- For each generated WAV: transcribe with ASR, normalize (casefold, strip
+  punctuation, normalize numbers/whitespace; keep raw too), compute WER/CER
+  per line + aggregate. Gates: zero empty transcripts for non-empty text;
+  zero truncated outputs (word-count ratio too low); zero repeat loops
+  (n-gram repetition); aggregate normalized WER ≤ 5% for clean English
+  CustomVoice/VoiceDesign and ≤ 8% for Base-clone / long / style-stressed
+  lines (report ASR's own fixture WER ~5% as the baseline and investigate any
+  line >10%). Any ASR discrepancy on numbers/names goes to review.
+- Re-run the loop-back for GPU vs CPU outputs and require matching normalized
+  transcripts in deterministic mode; report divergences as bugs or
+  documented BF16 near-ties.
+- Never present ASR loop-back as a substitute for V4 listening.
+
+### V4. Human listening / voice bake-off (required; decides "nice voices")
+
+- Generate a fixed bake-off packet with a script (e.g. `test/bakeoff_tts.py`)
+  into git-ignored scratch: WAVs + manifest + randomized blind IDs + answer
+  key. Cover CustomVoice speakers (sample the 9), 2–4 VoiceDesign descriptions
+  aimed at the companion persona (dry/sarcastic/warm/expressive), Base clone
+  sample(s) with licensed reference audio, 0.6B vs 1.7B if evaluated, and the
+  current Pocket TTS bring-up as baseline.
+- Lead/human listens on the headset and records blind pairwise/5-point
+  ratings: naturalness, persona fit, emotion/style adherence, artifacts
+  (clicks/clipping/noise/robotic), long-form stability + consistency across
+  phrase chunks. Pick and record the recommended companion voice + exact
+  speaker/instruct/seed settings; archive the small winning sample set
+  (respect licenses) and listening notes.
+- The porting agent does not self-certify "nice"; it delivers the packet and
+  the lead/human decides. Optional automatic proxies (UTMOS/NISQA/log-mel
+  distances) are informative only, never gates or substitutes.
+
+### V5. Performance (record; W7900 GPU 1 at 204 W cap, concurrency 1)
+
+- TTFA p50/p95 (request → first audio block), RTF, audio block cadence (12 Hz
+  tokenizer frame rate), streaming cancellation latency, peak pool VRAM/RAM,
+  warmup/cold, CPU RTF/latency; compare 0.6B vs 1.7B and variants. TTFA
+  contributes to the hub's end-of-speech → first-audio ≤500 ms p50 / ≤900 ms
+  p95 budget; report truthful streaming numbers, not just full-clip times.
+- Record exact commands/fixtures in the dated validation record.
+
+### Acceptance gates (summary)
+
+- **Must pass:** V1 oracles within documented tolerances + determinism +
+  cross-target parity; V2 compile/unit/sanitizer/smoke/boundary/output-format;
+  V3 ASR-loop gates; V5 performance numbers recorded.
+- **V4:** human bake-off packet + ratings/notes delivered and recommended
+  companion voice/settings recorded; final choice by human/lead.
+- Any V1–V3 failure or unexplained ASR-loop failure blocks handoff. Voice
+  niceness/ranking is deliberately a V4 human decision, not an automated
+  threshold.
+
 ## Metrics / acceptance
 
-- Quality (primary for "nice sounding voices"): generated samples on the
-  fixed companion lines, human listening/A-B notes (lead/human evaluates),
-  consistency across phrase chunks, no obvious glitches/repeats/clicks,
-  punctuation/prosody/emotion instruction adherence, voice-clone similarity
-  for Base.
-- Latency/throughput: TTFA (request → first audio block) p50/p95 at
-  concurrency 1 on W7900 `amdgpu::gfx11` (target contributes to the hub's
-  end-of-speech → first-audio ≤500/900 ms budget; Qwen3-TTS publisher claims
-  down to ~97 ms streaming), RTF, audio block cadence (12 Hz tokenizer frame
-  rate), CPU RTF/latency, peak pool/VRAM/RAM, warmup/cold, streaming cancel
-  behavior.
-- Correctness/validation per guide §11: compile reports 0 warnings/errors
-  both targets; kernel unit suite + access sanitizer on GPU; isolated kernel
-  benchmarks (idle GPU); full-model `loom-serve` smoke/boundary tests on
-  both targets (voices, upload, streaming blocks, EOF, long text/over-limit
-  rejection, disconnect/cancel, empty/UTF-8/instructions, deterministic
-  seed where supported); `loom-fetch` + direct-card flow verified.
+- Quality: see V4 (human listening/bake-off) plus V3 ASR-loop intelligibility
+  and V1 per-stage numeric parity; "nice sounding voices" is decided by the
+  human listening packet, not by an agent self-assessment.
+- Latency/throughput: see V5 (TTFA p50/p95, RTF, block cadence, CPU
+  RTF/latency, memory, cancel behavior).
+- Correctness/validation: see V1–V3 and guide §11.
 - Deliverables: `sources/qwen3-tts-loom` with valid speech `model.json`
   (origins/pinned revisions, programs, variants, presets, voice/conditioning
-  definitions), portable C++/Loom programs, tests/scripts, README,
-  `docs/porting-notes.md` (checkpoint identity, numerical contract, dated
-  validation record), LICENSE/NOTICE; archive manifest/checksums +
-  `docs/setup.md` provenance + `workspace.toml` entry; beam `sw-tts-nlt.1`
-  closed with handoff comment (repo commit, checkpoint revisions/archive
-  paths, preset/memory/serve/bench commands, TTFA/RTF/memory numbers,
-  listening notes, limitations, follow-ups).
+  definitions), portable C++/Loom programs, tests/scripts including
+  `smoke_tts.py`, `tts_boundary.py`, `tts_cases.json`, bake-off/bench
+  scripts, README, `docs/porting-notes.md` (checkpoint identity, numerical
+  contract, dated validation record with V1–V5 evidence), LICENSE/NOTICE;
+  archive manifest/checksums + `docs/setup.md` provenance + `workspace.toml`
+  entry; bead `sw-tts-nlt.1` closed with handoff comment (repo commit,
+  checkpoint revisions/archive paths, preset/memory/serve/bench commands,
+  TTFA/RTF/memory numbers, ASR-loop results, V4 listening notes/recommended
+  voice, limitations, follow-ups).
 
 ## Hard rules
 
