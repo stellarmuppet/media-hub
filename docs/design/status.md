@@ -1,8 +1,8 @@
 # media-hub design status and resume notes
 
-Living snapshot (updated 2026-12-25, pre-compaction). Keep short; update after
-each working session. Main docs: [high-level design](high-level-design.md)
-(draft, `sw-dt8`), [ASR options and latency](asr-options-and-latency.md),
+Living snapshot (updated 2026-12-25). Keep short; update after each working
+session. Main docs: [high-level design](high-level-design.md) (**accepted v0**,
+`sw-dt8`), [ADRs](adr/README.md), [ASR options and latency](asr-options-and-latency.md),
 [model/prior survey](model-and-prior-survey.md),
 [Loom serving analysis](../analysis/loom-audio-serving-surface.md),
 [Loom upstream WIP inventory](../analysis/loom-upstream-wip-inventory.md),
@@ -11,91 +11,119 @@ each working session. Main docs: [high-level design](high-level-design.md)
 
 ## Where things stand
 
-**Design draft is not yet locked** (`sw-dt8` in progress). Locked for v0 so far:
+**Design v0 is accepted** (2026-12-25, `sw-dt8`): review answers are folded
+into `high-level-design.md` (§6 is the resolution log); changed/added decisions
+are [ADR-0001..0007](adr/README.md).
 
-- Hardware baseline: **W7900 48 GB** (this host, GPU 1 `amdgpu://1`).
+Locked / decided for v0:
+
+- Hardware baseline: **W7900 48 GB** (this host, GPU 1 `amdgpu://1`);
+  one `loom-serve` hosts all roles (chat, TTS, ASR, decision, signal).
+  Smaller machine (RX 9070/Vulkan) deferred.
+- **D1:** Rust Cargo workspace, single `media-hub` binary (`serve` + RPC CLI);
+  Python only for utility/scripting; inference-host language (C++ vs
+  Bazel-style Rust) deferred until a §3.5 trigger fires.
 - **D12:** `Qwen/Qwen3-ASR-1.7B` is the primary ASR port target.
 - **D14:** model ports target **both gfx11 and x86-64 CPU** (`--device=task`)
-  unless a documented infeasibility is human-approved; CPU is the reference
-  oracle; latency budget applies to W7900.
-
-Other positions recorded in the draft (proposed, waiting for overall review /
-lock): Rust workspace single binary + JSON-RPC CLI (D1–D3); model plane via
-`loom-serve` HTTP profiles, no competing live-audio fork bridge, align with
-upstream realtime/speech WIP (D4, §3.4); cascaded pipeline (D5); decision
-models with explicit thresholds + signal observation stream (D6, §2.4);
-generation-tagged barge-in (D7); event log/trace/replay/CLI-isolation from day
-one (D8); surfaces protocol WS now/WebRTC later (D9); A/V deferred seams (D10);
-utterance-level full-context ASR at commit, no dictation metrics (D11); D13
-dedicated audio inference host is designed-for **not decided** (triggers in
-§3.5); v0 sideband earbud+mic assumption (no content tap/ducking).
-Fixed non-decisions: payload/protocol details in §3; milestones M0–M6 in §5.
+  unless a documented infeasibility is human-approved; CPU is the oracle;
+  latency budget applies to W7900.
+- **D6/D15 (ADR-0002):** deterministic local preprocessing gates + classic
+  fallbacks are the baseline (may ship alone); learned decision models layer
+  on top; **no hot-mic streaming to models** — only gated segmented utterances.
+- **D16 (ADR-0003):** wake word **"muppet"**, hub-side local CPU Loom analyzer
+  (phrase feasibility checked early M4); PTT first (M3); conversation windows
+  (linger, VAD-segmented utterances, idle/"stop" closes) tuned by feel.
+- **D17 (ADR-0005):** bounded spoken replies — speak-friendly prompt +
+  model-free speakability/length gate (gist-or-whole offer, e.g. "The muppet
+  has responded with NNNN characters of text. Do you want to hear it or ask
+  for a summary?") + per-turn spoken-time cap.
+- **D18 (ADR-0004):** companion = "shit-talking friend" persona; first
+  external adapter = **OpenCode session** in a named per-topic workspace
+  directory whose `AGENTS.md` is the persona (fork per movie); custom harness
+  later; no cross-session memory v0.
+- **D19 (ADR-0006):** TTS provider **open**, treated like the ASR ladder;
+  Pocket TTS is bring-up only.
+- **D20 (ADR-0007):** v0 English-only interaction.
+- Other accepted draft decisions: D2 PipeWire/virtual sink, D3 JSON-RPC 2.0
+  Unix socket CLI, D4 align with upstream live WIP (no own fork endpoint),
+  D5 cascade, D7 generation-tagged barge-in, D8 event log/trace/replay/CLIs,
+  D9 surfaces WS now/WebRTC later, D10 A/V deferred seams, D11 utterance-level
+  full-context transcript of record, D13 dedicated inference host
+  designed-for not decided (triggers §3.5).
+- TTFS budget ≤250 ms p50 / ≤500 ms p95 (W7900, concurrency 1) accepted as a
+  starting target, revisit with measurements; §1.4 speech-end → first-audio
+  ≤500/900 ms stands.
+- Deferred: retention/rotation numbers, wake fallback phrase, announcement
+  policy tuning, smaller-machine specs, v1 languages, media content tap.
 
 **Beads** (workspace `.beads/`, `programs/br/bin/br` / `sw-agent beads`):
-- `sw-dt8` design (in progress), `sw-4fe` provenance/archive design (open P2).
-- Epic `sw-gra` (ASR ladder model ports):
-  - wave 1 (ordered, dedicated porting agent working; `sw-gra.1` claimed):
+
+- **Epic `sw-fr2` — media-hub v0 implementation (M0–M6)**, milestone beads:
+  - `sw-fr2.1` M0 Foundations (ready)
+  - `sw-fr2.2` M1 Audio plane (after M0)
+  - `sw-fr2.3` M2 Model plane + live bridge (after M0; parallel with M1)
+  - `sw-fr2.4` M3 Turn loop v0 (after M1, M2)
+  - `sw-fr2.5` M4 Decisions + always-on (after M3)
+  - `sw-fr2.6` M5 Agents + content routing (after M3)
+  - `sw-fr2.7` M6 Surfaces + portability + quality models (after M4, M5)
+- **Epic `sw-gra` — ASR ladder model ports**:
+  - wave 1 (ordered, porting agent working; `.1` closed, `.2` in progress):
     `sw-gra.1` intake/contract/scaffold → `.2` audio frontend+encoder+projector
     → `.3` decoder+tokenizer+recognition ABI → `.4` validation/bench/docs →
     `.5` media-hub handoff.
-  - wave 2 (`sw-gra.6`–`.10`, blocked on `sw-gra.5`; ready for tandem agents
-    after handoff): Granite Speech 5.0 470M TurboCTC, Cohere Transcribe 2
-    family, Nemotron 3.5 ASR Streaming 0.6B, Qwen3-ASR family follow-ons
-    (0.6B/Confucius4-R2T2/ForcedAligner), Parakeet-Realtime-EOU-120M.
+  - wave 2 (`sw-gra.6`–`.10`, blocked on `sw-gra.5`): Granite Speech 5.0 470M
+    TurboCTC, Cohere Transcribe 2 family, Nemotron 3.5 ASR Streaming 0.6B,
+    Qwen3-ASR family follow-ons (0.6B/Confucius4-R2T2/ForcedAligner),
+    Parakeet-Realtime-EOU-120M.
   - Goal prompt: [`docs/goals/qwen3-asr-1.7b-port.md`](../goals/qwen3-asr-1.7b-port.md).
-  - Do not edit the porting agent's bead/checkout (`sources/qwen3-asr-loom`
-    once created) while it works; coordinate via bead comments.
+  - Do not edit the porting agent's beads/checkout (`sources/qwen3-asr-loom`)
+    while it works; coordinate via bead comments.
+- **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
+  align with porting agent checkpoint intake without editing its work.
+- `sw-dt8` — design bead, closed on acceptance.
 
 **Tooling/assets:** `.venv` has `huggingface_hub` 2.8.0 (`hf`), `hrx-loom` 0.3.0
 (`loom-serve`, `loom-fetch`). `tools/prefetch-models.sh` (tiers core/bench/
-utility/heavy/chat). The user is managing downloads; partial
-`Qwen/Qwen3-ASR-1.7B` snapshot in `~/.cache/huggingface` may exist; don't
-disturb in-flight downloads. `kyutai/pocket-tts` is gated (needs HF login +
-accepted terms). Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR
-#4256), `hrx-library` `8966651c` read-only, `qwen3-coder-next` `225f4e2`
-reference, `media-hub` design docs.
+utility/heavy/chat). The user manages downloads; partial `Qwen/Qwen3-ASR-1.7B`
+snapshot in `~/.cache/huggingface` may exist; don't disturb in-flight
+downloads. `kyutai/pocket-tts` is gated (needs HF login + accepted terms).
+Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
+`hrx-library` `8966651c` read-only, `qwen3-coder-next` `225f4e2` reference,
+`media-hub` design docs.
 
-## Open design review items (high-level design §6)
+## Intentionally open product choices (non-blocking)
 
-| # | Item | State |
-| --- | --- | --- |
-| 1 | Language/shape: Rust workspace + single binary + RPC CLI | proposed, needs lock |
-| 2 | Live ASR path: align with upstream realtime WIP, finite HTTP fallback now, no own bridge | proposed (post-WIP inventory) |
-| 3 | Decision layer in v0: model-driven EOU/barge-in/routing with fallbacks | proposed |
-| 4 | Wake word phrase(s) and hub- vs device-side placement | open |
-| 5 | Agent bridge first adapter(s) and first voice-driven tasks | open |
-| 6 | TTS voice/persona; custom voice later | open |
-| 7 | Ducking scope (v0 sideband assumes none; content bus later) | deferred |
-| 8 | Smaller-machine budget (RX 9070 / Vulkan) | deferred (W7900 locked) |
-| 9 | Retention/privacy default (logs transcripts; raw audio only via taps) | proposed |
-| 10 | Lock-in mechanics (mark design accepted, ADRs, milestone beads) | pending human |
-| 11 | Quality ASR/sizing on smaller hardware + languages beyond English | deferred |
-| 12 | Media context tap | deferred (sideband assumption) |
-| 13 | TTFS budget: ≤250 ms p50 / ≤500 ms p95 on W7900 (last audio sample → final transcript) | open, validates via sw-gra.4 |
+- TTS provider/voice selection (D19); wake-word phrase fallback if "muppet"
+  can't be made reliable.
+- Agent harness beyond the OpenCode adapter (D18) — main experimental area.
+- Turn-taking/speech-gate defaults tuned by feel (pre-roll 400 ms, window
+  linger 20 s, bounded-reply thresholds ~600 chars / ~20 s / ~90 s cap,
+  announcement queue policy).
+- Log retention/rotation; smaller-machine specs and v1 languages; media
+  content tap.
 
-## Next steps after resume
+## Next steps
 
-1. Finish design review with the human: resolve §6 items 1/3/4/5/6/9/10/13
-   (recommendations are in the doc); then mark `high-level-design.md` accepted
-   and record any changed decisions as ADRs.
-2. After lock: decompose milestones M0–M6 into implementation beads
-   (proposed packages in §5; don't create until review).
-3. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting
-   agent's checkpoint intake (`sw-gra.1`) without editing its work.
-4. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
+1. Start M0 (`sw-fr2.1`): claim, implement Rust workspace foundations per
+   design §2.2/§2.8/§5 M0; then M1/M2 in parallel.
+2. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
    become ready — assign to tandem agents (one repo per port, guide-mandated).
-5. Before any Loom upgrade/fork serving change: refresh
+3. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting
+   agent's checkpoint intake.
+4. Before any Loom upgrade/fork serving change: refresh
    `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
    #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
    blocked); engine A stays `loom-serve` HTTP for v0.
-6. Still-open product asks for the human: smaller-machine specs, languages
-   beyond English, wake word phrasing, first agent-bridge adapter.
+5. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
+   "muppet", TTS candidate) — file beads/agents following the
+   model-implementation guide when reached.
 
 ## Quick commands
 
 ```sh
 cd /home/stella/media-hub-ws
-programs/br/bin/br show sw-dt8        # design bead + comments
-programs/br/bin/br list               # all beads
+programs/br/bin/br show sw-dt8        # design bead + comments (closed)
+programs/br/bin/br show sw-fr2        # v0 implementation epic + milestones
 programs/br/bin/br show sw-gra        # ASR ladder epic + children
+programs/br/bin/br ready              # currently sw-fr2.1 (M0) + sw-4fe
 ```

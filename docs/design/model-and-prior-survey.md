@@ -59,6 +59,8 @@ authors report 97.57 F1 on FLEURS-VAD-102 vs Silero 95.95), WebRTC VAD
 training, pretrained models), microWakeWord (Apache-2.0, streaming tiny models,
 TFLite-Micro on ESP32; behind ESPHome voice hardware), Porcupine (proprietary).
 Custom phrases are trained from TTS-generated positives plus hard negatives.
+v0 phrase: **"muppet"** (hub-side local analyzer, D16); feasibility of this
+phrase with the chosen model is verified early in M4.
 Sources: <https://github.com/kahrendt/microWakeWord>,
 <https://www.bigiron.cc/guides/microwakeword-vs-openwakeword-custom-wake-word-tuning>.
 
@@ -224,7 +226,7 @@ Sources: <https://arxiv.org/html/2611.20064v1>,
 
 | Model | Size | Languages | Streaming | License (per publishers) | Fit / status |
 | --- | --- | --- | --- | --- | --- |
-| **Pocket TTS** (Kyutai) | 100M | English (Loom package) | 24 kHz mono, 80 ms blocks, learned voice encoder, voice upload | Weights CC-BY-4.0; voices CC-BY/CC0 (Jean CC-BY-NC) | **In Loom now**; default v0 voice engine |
+| **Pocket TTS** (Kyutai) | 100M | English (Loom package) | 24 kHz mono, 80 ms blocks, learned voice encoder, voice upload | Weights CC-BY-4.0; voices CC-BY/CC0 (Jean CC-BY-NC) | **In Loom now**; bring-up package only — TTS provider selection is open (D19), treated like the ASR ladder |
 | Qwen3-TTS | 0.6B / 1.7B | 10 | Down to ~97 ms TTFA (publisher claim); 3 s cloning | Apache-2.0 | Strong next port for languages/cloning |
 | Kokoro-82M | 82M | 1–8 (sources differ) | Fast CPU; fixed voices, no cloning | Apache-2.0 | Lightweight fixed-voice fallback; verify language list |
 | Supertonic 2/3 | small | multilingual (31 for v3) | Streaming out; fast full passage | see card | Multilingual lightweight candidate |

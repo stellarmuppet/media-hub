@@ -1,6 +1,10 @@
-# media-hub — high-level design (draft for review)
+# media-hub — high-level design (accepted v0)
 
-Status: **draft for review** (`sw-dt8`, 2026-12-24). Not yet locked in.
+Status: **v0 design accepted** (2026-12-25, `sw-dt8`; first draft 2026-12-24).
+Review answers are folded in below; changed/added decisions are recorded in
+[ADRs](adr/) and §6 is the resolution log plus the product choices still
+intentionally open. Milestones M0–M6 (§5) are implementation beads under epic
+`sw-fr2` (`sw-fr2.1`–`sw-fr2.7`).
 Companion documents: [Loom serving surface analysis](../analysis/loom-audio-serving-surface.md),
 [Loom upstream WIP inventory](../analysis/loom-upstream-wip-inventory.md),
 [models and prior art survey](model-and-prior-survey.md),
@@ -12,8 +16,9 @@ Companion documents: [Loom serving surface analysis](../analysis/loom-audio-serv
 media-hub is a single-user, local-first **voice companion and audio front end
 for agents**. It owns the audio plane (devices, streams, processing, mixing),
 holds conversation and turn state, decides what to do with what it hears
-through explicit *decision models*, talks to models served by Loom, and bridges
-to agent sessions. It is not a general voice-agent framework and not a mashup
+through a deterministic gate/policy layer (VAD, wake, timeouts, speakability)
+topped by optional *decision models*, talks to models served by Loom, and
+bridges to agent sessions. It is not a general voice-agent framework and not a mashup
 of Pipecat, LiveKit, Wyoming, GStreamer, and friends: it is one Rust codebase
 (daemon + CLI) whose parts sit behind small, tested interfaces.
 
@@ -34,16 +39,16 @@ generation-tagged output so barge-in cancels speech without losing
 conversational or agent state. Every decision, transcript revision, audio
 transition, and model timing is recorded; each RPC result points at a trace.
 
-Proposed decisions to review:
+Decisions (accepted for v0 unless marked open/deferred):
 
 | # | Decision | Alternative(s) considered |
 | --- | --- | --- |
-| D1 | Rust Cargo workspace; one binary `media-hub` where `media-hub serve` is the daemon and other subcommands are RPC clients | Python monolith; separate daemon/CLI binaries |
+| D1 | **Locked.** Rust Cargo workspace; one binary `media-hub` where `media-hub serve` is the daemon and other subcommands are RPC clients. Python only for utility/scripting tools, never the daemon. If the optional inference host (§3.5) is ever built, its implementation language (C++ or Bazel-style Rust, whichever fits the rest of the project then) is deferred to that decision | Python monolith; separate daemon/CLI binaries |
 | D2 | Hub is a PipeWire client (capture/playback streams + virtual content sink); logical audio graph exposed via RPC/CLI | Manage PipeWire via subprocesses (`pw-cli`, `wpctl`); own ALSA devices exclusively |
 | D3 | Control plane = JSON-RPC 2.0 over a Unix socket, CLI mirrors it 1:1 with `--json`; no MCP in the core | MCP server; HTTP REST; gRPC |
 | D4 | Model plane = `loom-serve` over existing HTTP profiles; live audio path aligns with upstream's realtime/speech WIP (see [WIP inventory](../analysis/loom-upstream-wip-inventory.md)) instead of our own fork endpoint; hub keeps a narrow recognizer adapter and a finite-upload fallback | Build our own live recognition WS bridge in the fork; embed native Loom serving; finite uploads only |
 | D5 | Cascaded pipeline for v0/v1; full-duplex speech-to-speech models are a later research alternative | Moshi/PersonaPlex-style end-to-end S2S now |
-| D6 | Decision models (SystemOne-style, plus acoustic turn/activity models) drive turn-taking, routing, barge-in; deterministic policy thresholds and timeouts remain fallbacks | Fixed VAD/timeout endpointer; LLM-only policy |
+| D6 | **Deterministic gates first, learned decisions second.** Local preprocessing/gating runs unconditionally (VAD, pre-roll, wake/address gate, timeout policy); classic deterministic fallbacks (VAD silence, PTT release, energy) are the baseline and may ship as the only implementation. Decision models (SystemOne-style, plus acoustic turn/activity models) layer on top and may be absent | Model-first policy; LLM-only policy |
 | D7 | Barge-in via output *generations*: cancel current response stream, keep partial spoken-text state, never cancel agent work | Stop on any speech; no cancellation |
 | D8 | Event log + traces + replay from step 1; isolated debug CLIs per subsystem | Logging-only; add observability later |
 | D9 | Surfaces: local PipeWire in v0; WebSocket surface protocol for remote/discrete devices; WebRTC later | Wyoming compatibility; WebRTC from day one |
@@ -53,6 +58,12 @@ Proposed decisions to review:
 | D13 | Model engine boundary stays hub-owned (`ModelPlane` / `models` adapter): `loom-serve` HTTP is engine A for v0; a **dedicated audio inference host** (Loom kernels/packages, loom-serve decisions in spirit, hub-owned Unix protocol) is designed-for but **not decided** — triggers in §3.5 | Commit to loom-serve audio internals; build a dedicated host now |
 
 | D14 | **Model ports in v0 target both gfx11 (W7900) and x86-64 CPU (`task` device)** unless a documented infeasibility is approved; portable kernels first, architecture-specific templates only where needed; CPU doubles as the scalar/reference oracle. Latency budgets apply to the W7900; CPU correctness + RTF are reported | GPU-only port; wait for Vulkan |
+| D15 | **No hot-mic streaming to models.** Mic audio reaches an ASR/decision/chat model only as a gated, segmented utterance (or an explicitly opened conversation window's segmented utterances); the always-on path is local DSP + wake/VAD only. The transcript of record stays full-context decode at commit | Continuous mic stream to a streaming ASR/LLM |
+| D16 | **Activation:** push-to-talk first (M3); wake word **"muppet"** hub-side with a local CPU model (M4, phrase feasibility verified early); conversation windows (a wake/PTT-opened hot window with VAD-segmented utterances, linger timeout/"stop" closes it) are the intended long-term experience, tuned by feel | Wake word device-side first; PTT forever |
+| D17 | **Bounded spoken replies:** the companion/agent prompt asks for speak-friendly text, and a model-free hub gate holds long or non-speakable replies (code, ASCII art, tables, URLs) before TTS and offers a choice ("The muppet wrote NNNN characters of text — want the gist or the whole thing?"), with a per-turn spoken-time cap | Send all agent text to TTS; prompt-only control |
+| D18 | **Companion and agent harness:** the companion is a "shit-talking friend" with a persona prompt (config/`AGENTS.md`-style). v0 ships the built-in companion session plus one external adapter: an **OpenCode session** bound to a named per-topic workspace directory whose `AGENTS.md` is the persona (e.g. a movie shit-talking persona forked per movie). A custom harness may replace it later — keep the `AgentSession` trait small | Custom harness first; tools-only Loom chat; A2A/ACP endpoint first |
+| D19 | **TTS provider is open** (treated like ASR: survey + port ladder, quality first). Pocket TTS is the current bring-up package, not a locked choice; voices/persona come later | Lock Pocket TTS as the v0 voice engine |
+| D20 | **v0 is English-only** interaction. ASR models may be multilingual internally, but the product scope, prompts, and evaluation are English until v1 | Multilingual v0 |
 
 ## 1. Scope
 
@@ -132,14 +143,19 @@ host). RX 9070 16 GB / Vulkan tuning is deferred; keep model roles swappable.
 2. Model plane: discover and use `loom-serve` deployments by role; stream chat
    tokens; stream TTS PCM; utterance-level full-context ASR at commit; evaluate
    typed decisions.
-3. Turn loop: push-to-talk and conversation window; utterance capture with
-   pre-roll; model-driven end-of-turn; full-context final transcript;
-   companion LLM conversation with retained history; streamed speech reply;
+3. Turn loop: push-to-talk first, conversation windows after wake word;
+   utterance capture with pre-roll; deterministic gate/timeout commit with
+   optional model-driven end-of-turn; full-context final transcript;
+   companion LLM conversation ("shit-talking friend" persona) with retained
+   history; bounded streamed speech reply (speakability/length gate);
    barge-in; interruption-aware history.
-4. Signal layer: VAD and denoise on the interaction input; wake word and
-   semantic end-of-turn added in the same architecture (§5 M4).
+4. Signal layer: local VAD and denoise on the interaction input always on;
+   wake word **"muppet"** (hub-side, local CPU analyzer) and semantic
+   end-of-turn added in the same architecture (§5 M4). No model hears a hot
+   mic: only gated, segmented utterances reach ASR/decision/chat.
 5. Agent bridge: a session abstraction with the companion as the first
-   "session", one external adapter, asynchronous submissions and announcements.
+   "session", the OpenCode-session adapter as the first external adapter
+   (named per-topic workspaces), asynchronous submissions and announcements.
 6. Observability: structured logs, append-only event log, per-turn traces,
    replay, `doctor`, per-stage timings; isolated CLIs (`asr listen`,
    `tts say`, `decide`, `audio monitor`, …).
@@ -169,8 +185,9 @@ is ours; upstream requires explicit permission).
 | Property | Target (local host, v0) |
 | --- | --- |
 | End-of-speech → first audio out (p50 / p95) | ≤ 500 ms / ≤ 900 ms with local models, recorded per turn |
-| Time-to-final (last audio sample → final transcript text) | ≤ 250 ms p50 / ≤ 500 ms p95 on W7900 with the chosen full-context model at concurrency 1 (to validate; RX 9070 by bench) |
+| Time-to-final (last audio sample → final transcript text) | Starting target: ≤ 250 ms p50 / ≤ 500 ms p95 on W7900 with the chosen full-context model at concurrency 1; revisit with real measurements (validated by `sw-gra.4`; RX 9070 by bench) |
 | Barge-in reaction (speech onset → output ducked) | ≤ 100 ms; full cancel ≤ 250 ms |
+| Spoken reply boundedness | The hub never auto-speaks code/ASCII art/tables or a reply beyond the configured spoken-length threshold: it offers a gist or the full text instead; a per-turn spoken-time cap asks "shall I go on?" |
 | Partial transcripts | not user-visible; control-sensor revisions logged only for debugging |
 | Media distractions | wake/address/EOU robust to movie dialogue and game audio; tested with distractor fixtures |
 | Audio callback safety | no allocation, locks, or I/O in real-time audio callbacks |
@@ -303,10 +320,15 @@ playback align on one timeline.
 **Input chain (per surface).** capture → optional AEC (needs playback
 reference; skipped if surface declares device AEC) → DC/high-pass → optional
 denoise (skipped when surface declares pre-conditioning) → fan-out:
-wake-word analyzer (always, if hub does wake word), VAD/activity analyzer,
-ASR feed (only while listening), recorder/tap with a 300–500 ms pre-roll ring.
-Pre-roll lets ASR begin at the detected speech onset; a ring buffer also keeps
-recent audio for debugging and interruption evidence.
+wake-word analyzer (always, if hub does wake word; phrase **"muppet"**),
+VAD/activity analyzer, ASR feed (only while listening), recorder/tap with a
+300–500 ms pre-roll ring (initial default 400 ms).
+This deterministic local gate is always on and does not depend on any model:
+wake detection opens a conversation window (or VAD speech onset while a window
+is open); VAD segments utterances; only those segments (with pre-roll) are sent
+to ASR/decision/chat. No mic stream is ever handed to a model indefinitely
+(D15). Pre-roll lets ASR begin at the detected speech onset; a ring buffer also
+keeps recent audio for debugging and interruption evidence.
 
 **Output muxing and ducking.** Output streams are mixed into the bus with:
 
@@ -370,6 +392,12 @@ hatch.
   `wakeword`. At startup the hub reads `GET /v1/models` and `/v1/status`,
   checks capabilities/modalities, and reports missing or unhealthy roles via
   `doctor`. Deployments can be swapped in config without code changes.
+  **v0 topology:** one `loom-serve` instance on GPU 1 hosts all Loom roles
+  (chat, TTS, ASR, decision, signal) on the 48 GB W7900 (static budget in
+  §3.5); a second process (`media-hub-infer`) is only added if a §3.5 trigger —
+  e.g. streaming ASR — fires. Verification: `loom-serve --model=…` cards per
+  role, or one instance with the role→deployment map in config; M2 wires this
+  up and `doctor` reports the mapping.
 - **Chat** — `POST /v1/chat/completions`, `stream:true` SSE; the hub owns the
   conversation history and sends the full prepared history each turn (interruption
   annotations included, §2.5). `X-Loom-Session`/prefix reuse is an optional
@@ -396,8 +424,9 @@ hatch.
   decode is the transcript of record; the hub keeps the utterance audio in the
   turn trace. There is no user-visible partial transcript and no
   dictation-stability requirement. A small streaming model (e.g. Moonshine
-  Streaming Tiny as a *control sensor*) may optionally run during speech to
-  feed `turn_complete`, address, and barge-in decisions with draft text; its
+  Streaming Tiny as a *control sensor*) may optionally run only while a
+  gated utterance is in progress (never on an idle hot mic) to feed
+  `turn_complete`, address, and barge-in decisions with draft text; its
   revisions are logged but never sent to the LLM. Utterances hitting a model
   limit are segmented at a stable point and decoded in parts. When upstream
   live realtime sessions exist (§3.4) they can replace the upload/adapter
@@ -426,10 +455,30 @@ hatch.
 
 ### 2.5 Session controller, turns, and decisions
 
-A session is created when a surface activates (wake word, PTT, or injected
-text turn) and ends after an idle window or explicit close. States per session:
+A session is created when a surface activates (wake word "muppet", PTT, or
+injected text turn) and ends after an idle window or explicit close.
 
-- `idle` — no active dialogue; surfaces may be asleep (wake word/PTT armed).
+**Activation and conversation windows.** Three activation shapes share one
+controller; which is enabled is config/surface policy, tuned by feel:
+
+- **PTT** (M3 default): press/release; release starts the commit path. Release
+  is a deterministic commit trigger; an utterance can also be reviewed by
+  `turn_complete` if enabled.
+- **Wake word** (M4): a local hub-side analyzer hears "muppet" and opens a
+  window. Wake audio is segmented externally: the wake detector (not a
+  cloud/LLM) decides; a surface with its own wake word sends `wake.detected`
+  instead.
+- **Conversation window**: after wake/PTT the interaction mic can linger
+  "hot" for a bounded window (initial default 20 s of no speech; configurable)
+  so the next utterance needs no re-wake. Inside the window VAD segments each
+  utterance (the same pre-roll/buffer path); "stop"/"that's all"/PTT toggle or
+  the idle timeout closes it. Even while a window is open, only segmented
+  utterances reach ASR — no model receives an open mic stream.
+
+States per session:
+
+- `idle` — no active dialogue; surfaces may be asleep (wake word/PTT armed);
+  only local DSP/wake/VAD run.
 - `listening` — capturing an utterance for the hub (pre-roll + utterance
   buffer); optional control-sensor draft text for end-of-turn/address
   decisions; no user-visible partial transcript.
@@ -464,8 +513,34 @@ text. The conversation history keeps the actually-spoken text with a marker
 | Agent session event while busy | `should_announce` | noul | Queue announcement vs stay silent; fallback: queue and announce when idle. |
 
 Decisions are always logged with inputs, model id, version, probabilities,
-thresholds and the chosen branch. When a decision model is unavailable, the
-fallback is deterministic and visible in the trace.
+thresholds and the chosen branch. The deterministic fallbacks (PTT release,
+VAD silence/timeouts, wake gate, energy heuristic) are first-class and work
+with no decision model loaded; learned decision models are an optional layer
+that can improve them. When a decision model is unavailable, the fallback is
+deterministic and visible in the trace.
+
+**Bounded spoken replies (runaway-TTS gate).** Agent and companion output is
+text; a reply like ASCII art, a code block, a table, or an essay must never be
+auto-spoken in full. Three layers, all visible in traces:
+
+1. *Prompt*: the companion/agent system prompt requires speak-friendly replies
+   (short plain speech; no lists/code/ASCII art/markdown; say what can't be
+   spoken; offer to summarize long results).
+2. *Model-free gate before TTS* (initial defaults, config): the reply is
+   checked for speakability (code fences, ASCII art / box drawing, tables,
+   URLs, markdown, long digit runs) and estimated spoken length
+   (~15 chars/s). A non-speakable or long reply (default > ~600 chars or
+   > ~20 s estimated) is held: the hub speaks a short offer instead —
+   "The muppet has responded with NNNN characters of text. Do you want to
+   hear it or ask for a summary?" — and decides from the user's next turn
+   (`read it` / `summarize` / ignore). Speakable text is sanitized (strip
+   markdown markers, expand unpronounceable tokens or route to summary).
+3. *Spoken-time cap*: a per-turn cap (initial default ~90 s of speech) pauses
+   output with "shall I go on?"; TTS phrase chunks are length-capped so a
+   single chunk can't run away.
+
+The gate is a deterministic policy decision with logged reason; these
+thresholds are expected to be tuned by feel.
 
 **Barge-in and interruption flow.** On speech onset during `responding`:
 duck → `barge_in` decision → on interrupt: `generation += 1`, fade/cancel
@@ -485,12 +560,23 @@ and ordered, never preempt an active response unless marked urgent.
   `waiting_input`, `done`, `failed`), `submit(task, context)`, `cancel`,
   `events()` stream. The companion brain is a session whose "model" is the
   Loom chat role plus hub-owned history; external sessions are adapters.
-- **Adapters**: v0 ships the companion session plus one external adapter
-  (choice to lock in review — candidates: Loom chat session via
-  `/v1/chat/completions` with `X-Loom-Session` + tools, a CLI agent spawned
-  per task emitting JSON events, or an A2A/ACP endpoint). Adapters translate
-  into the same event vocabulary (`submitted`, `progress`, `needs_input`,
-  `completed`, `failed`) and never block the audio path.
+- **Companion session**: the "shit-talking friend" — a Loom chat role plus
+  hub-owned history and a persona prompt (config file / `AGENTS.md`-style
+  prompt). The persona prompt is expected to be iterated heavily (it carries
+  the bounded-reply instructions in §2.5). No cross-session long-term memory
+  in v0: history lives per session; a topic's workspace directory is where
+  persistent persona/context lives for external agent sessions.
+- **Adapters**: v0 ships the companion session plus one external adapter:
+  an **OpenCode session adapter** (D18). A voice agent submission maps to a
+  named OpenCode session bound to a per-topic workspace directory whose
+  `AGENTS.md` is the persona (e.g. a "movie shit-talking" workspace forked
+  per movie). The adapter starts/attaches the session, forwards the task plus
+  compact context, streams its events into the hub vocabulary, and handles
+  cancel. The harness is the main experimental area after v0 basics; the
+  `AgentSession` trait stays small so a custom harness, a tools-enabled Loom
+  chat session, or ACP/A2A can replace it without touching the audio path.
+  Adapters translate into the same event vocabulary (`submitted`, `progress`,
+  `needs_input`, `completed`, `failed`) and never block the audio path.
 - **Voice-driven dispatch**: `intent_route: agent` → hub creates or resumes an
   agent session and submits the utterance plus a compact context (recent
   turns, user-specified references); the spoken reply may acknowledge and
@@ -503,6 +589,8 @@ and ordered, never preempt an active response unless marked urgent.
   authenticator. Every submission, authorized action, and confirmation is in
   the event log. Privacy defaults: transcripts retained in the local event
   log; raw audio recording off unless a tap/recording is explicitly enabled.
+  Log retention/rotation numbers are deliberately deferred (local single-user
+  v0); raw audio retention stays off by default.
 
 ### 2.7 Observability and debugging
 
@@ -538,8 +626,10 @@ and ordered, never preempt an active response unless marked urgent.
   (id, kind, PipeWire device match, processing overrides), `[audio]`
   (default source/sink, content virtual sink, duck rules), `[models]`
   (endpoint — Unix socket or loopback URL — and role → deployment map),
-  `[decisions]` (thresholds/timeouts), `[agents]` (adapters/sessions),
-  `[policy]` (confirmation rules, retention). Config is validated at startup
+  `[decisions]` (thresholds/timeouts), `[activation]` (wake phrase "muppet",
+  window linger, pre-roll), `[speech]` (bounded-reply thresholds),
+  `[agents]` (adapters/sessions, OpenCode workspace roots), `[policy]`
+  (confirmation rules, log retention deferred). Config is validated at startup
   and on `system.reload` where safe.
 - Runtime: socket at `$XDG_RUNTIME_DIR/media-hub/hub.sock`, permissions 0600.
 - Deployment: `media-hub serve` as a systemd user unit; `loom-serve` as its
@@ -730,9 +820,10 @@ Costs and risks:
   48 GB makes static VRAM budgets easy (ASR ~4 GB, TTS ~1 GB, signal/decision
   ~1 GB, chat the rest), but latency under concurrent chat generation needs
   measurement.
-- Host language/FFI: C++ with Loom's C++ facades (our fork's PR #4256
-  direction) or Rust via a thin C shim; the Unix-socket boundary keeps that
-  choice out of the hub.
+- Host language/FFI: **deferred with the decision to build it (D1)** — C++
+  with Loom's C++ facades (our fork's PR #4256 direction) or Bazel-style Rust
+  like the rest of the project, whichever fits best when a trigger fires; the
+  Unix-socket boundary keeps that choice out of the hub.
 
 Triggers to revisit (any one):
 
@@ -749,13 +840,15 @@ dedicated host is a designed-for alternative, not a v0 deliverable.
 
 ### 3.6 Agent bridge protocol boundary
 
-Internal trait first; external protocols as adapters. The survey's take on
-A2A/ACP/AG-UI/MCP: MCP for tools only if an adapter exposes tools; A2A if we
-delegate to independently operated agents; ACP (Zed's coding-agent protocol)
-or a CLI adapter for coding agents; Loom's own HTTP chat with
-`X-Loom-Session` for the companion/tool-using chat. The hub's event vocabulary
-(`submitted`, `progress`, `needs_input`, `completed`, `failed`) is what the
-voice layer and trace see, regardless of adapter.
+Internal trait first; external protocols as adapters. The first external
+adapter is an **OpenCode session** (D18): a named session bound to a per-topic
+workspace directory (`AGENTS.md` = persona; fork the directory per topic, e.g.
+per movie). The survey's take on the others: A2A/ACP/AG-UI for independently
+operated agents or coding agents if OpenCode's own headless session/ACP surface
+proves insufficient; MCP for tools only if an adapter exposes tools; Loom's
+own HTTP chat with `X-Loom-Session` for the companion/tool-using chat. The
+hub's event vocabulary (`submitted`, `progress`, `needs_input`, `completed`,
+`failed`) is what the voice layer and trace see, regardless of adapter.
 
 ### 3.7 Versioning
 
@@ -775,16 +868,17 @@ maintenance. Candidate details, numbers, and sources are in the
 allocation, and W7900 / RX 9070 TTFS guesstimates are in
 [ASR options and latency](asr-options-and-latency.md).
 
-**v0 defaults (locked: W7900, GPU 1) and quality-first targets:**
+**v0 defaults (locked: W7900, GPU 1, English-only interaction per D20) and
+quality-first targets:**
 
 | Role | v0 bring-up | Quality target / next port | Caveats |
 | --- | --- | --- | --- |
 | ASR (transcript of record, utterance-level) | **Moonshine Streaming Tiny** via `/v1/audio/transcriptions` for bring-up (the only recognition package in `hrx-library` today) | **Locked v0 port target: Qwen3-ASR-1.7B family** (Apache-2.0, 52 languages, 5.76% avg English WER; ~80–115 ms median decode at one stream on A100 with stream-encoded cache, no drafts). Alternative bench candidates: Cohere Transcribe 2 / Nano (Apache-2.0, 14 languages, 4.97% / 5.77% claimed); Granite Speech 5.0 470M TurboCTC (5.60%, compact, fast companion port) | No partial transcript; streaming models only as optional control sensors (§2.4). W7900 48 GB makes the ASR choice quality-vs-TTFS only; see [ASR options and latency](asr-options-and-latency.md) |
-| TTS | **Pocket TTS** (existing Loom package; `/v1/audio/speech` per phrase; voice upload) | Qwen3-TTS (Apache-2.0, 10 languages, cloning), Kokoro/Supertonic as light alternatives; upstream ABI 3 + takes for multi-voice/persistent voices when landed | English stock voices (alba/marius/anna); 4 rows; 4,096 input tokens; speed 1 |
-| Chat / companion brain | Loom chat deployment bound to the `chat` role | Same; pick per machine budget | `/v1/chat/completions` SSE, full history; Qwen3.8-Flash-Next / 27B in library today; loom-fun has smaller packages |
-| Decisions | SystemOne profile via `/v1/systemone`; deterministic thresholds until a model port lands | Laya-class decision model (421M ModernBERT, Apache-2.0) or similar; port to Loom | No learned decision package in `hrx-library` yet |
-| VAD / activity | Loom activity model (port FireRedVAD or Silero) | Recognition service activity output | No package yet; energy VAD for tests only |
-| Wake word | Loom port of openWakeWord-style model (CPU for efficiency) | Device-side wake word on discrete surfaces later | Phrase(s) to choose in review |
+| TTS | **Pocket TTS** — current Loom package; **bring-up only** (`/v1/audio/speech` per phrase; voice upload). **Provider selection is open (D19)**, treated like ASR: quality-first survey + port ladder | Open candidates: Qwen3-TTS (Apache-2.0, 10 languages, cloning), Kokoro, Supertonic, others; upstream ABI 3 + takes for multi-voice/persistent voices when landed | English stock voices (alba/marius/anna); 4 rows; 4,096 input tokens; speed 1; not thrilling — do not lock as the voice engine |
+| Chat / companion brain | Loom chat deployment bound to the `chat` role + hub-owned history + persona prompt ("shit-talking friend", config/`AGENTS.md`-style, iterated) | Same; pick per machine budget; OpenCode session (D18) is the first external adapter | `/v1/chat/completions` SSE, full history; Qwen3.8-Flash-Next / 27B in library today; loom-fun has smaller packages. One `loom-serve` hosts all roles on the W7900 |
+| Decisions | Deterministic gates/policy thresholds first (VAD, PTT, timeouts, speakability); SystemOne profile via `/v1/systemone` layered on when a decision model port lands | Laya-class decision model (421M ModernBERT, Apache-2.0) or similar; port to Loom | No learned decision package in `hrx-library` yet; fallbacks ship without any model |
+| VAD / activity | Local DSP VAD (energy/heuristic) is the baseline; Loom activity model (port FireRedVAD or Silero) layered on | Recognition service activity output | No package yet; deterministic VAD gate is always on before any model |
+| Wake word | **"muppet"**, hub-side, local CPU Loom analyzer (openWakeWord-style port/training); phrase feasibility checked early in M4 | Device-side wake word on discrete surfaces later (protocol already carries `wake.detected`) | Phrase is config; if "muppet" can't be made reliable/collision-free with the chosen model, record and fall back to a tested phrase |
 | Turn detection | Smart Turn v3 port (audio) and/or text `turn_complete` decision; EOU tokens from ASR models when present | Same, fed as decision inputs | 8 MB int8, 23 languages, BSD-2-Clause |
 | Denoise | RNNoise via `nnnoiseless` (Rust) | DeepFilterNet3 optional Loom port; A/B against ASR WER | Per-surface toggle |
 | AEC | none for headset v0 | PipeWire/WebRTC AEC on speaker surfaces (before denoise) | — |
@@ -836,11 +930,11 @@ locks this design):
 | --- | --- | --- | --- |
 | **M0 Foundations** | Cargo workspace; protocol types; config; RPC server/client; CLI skeleton; event log + trace skeleton; `serve` loop; `doctor`; CI script | `media-hub serve` + `rpc system.status` roundtrip over Unix socket; protocol serde tests; `doctor` reports missing Loom/socket cleanly; simulated backend compiles | — |
 | **M1 Audio plane** | `audio` graph/mixer/envelopes/arbitration/timeline; PipeWire backend; virtual content sink; taps/record/play; `audio.*` CLI | Golden tests for fade/duck envelopes and mixer; on VOID headset: live tone playback, 10 s mic capture, duck demo, tap recording; `audio graph --json` stable | M0 |
-| **M2 Model plane + live bridge** | Install `hrx-loom` SDK + fetch models (cache); hub `models` clients (HTTP profiles SSE/PCM/voices/transcriptions/systemone), role registry, fakes; utterance-upload recognizer + deterministic Loom fixtures; optional control-sensor streaming and optional spike against upstream #2056 head ref; `asr listen`, `tts say`, `models status` | Client conformance against Loom CPU fixtures; finite transcription + phrase TTS against fixture/Loom GPU; time-to-final / first-audio / RTF timings recorded; failure-mode tests; upstream live path tracked in the WIP inventory (no fork endpoint required) | M0; parallel with M1 |
-| **M3 Turn loop v0** | PTT + turn controller; pre-roll + utterance buffer; VAD/EOU commit + timeout; full-context transcription at commit; chat SSE; phrase chunker; TTS streaming; barge-in generations; conversation state; trace + replay | Scripted e2e: fixture audio → hub (sim audio backend) → Loom fixture servers passes in CI; live PTT conversation with local models; barge-in cuts audio and next turn's prompt contains spoken prefix; `trace last` shows stage timings | M1, M2 |
-| **M4 Decisions + always-on** | SystemOne wrapper + template/threshold config; port a decision model package to Loom; Smart Turn v3 and/or text EOU; VAD/activity model; wake word in Loom; RNNoise; `decide`, `monitor`, `signal analyze` | Wake word starts session; EOU decision logged with probabilities and beats fixed timeout on fixtures; backchannel vs interrupt fixtures; denoise toggle changes ASR input (A/B logged); decision fallbacks tested | M3 |
-| **M5 Agents + content routing** | `AgentSession` trait + companion session + one external adapter; submissions, status, announcements; content bus virtual sink; duck rules for content vs response/sfx; SFX assets; `agents.*` CLI | Voice "ask <agent> …" creates session and acknowledges; completion announcement queued/announced by policy; music through `media_hub.content` ducks −12 dB during response and restores; cancel/timeout tests | M3 |
-| **M6 Surfaces + portability + quality models** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; first ASR quality port (Qwen3-ASR family / Confucius4-R2T2 or Nemotron 3.5 Streaming) on **gfx11 + x86-64 CPU (`task`)** with verify-late final comparison; model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; ASR quality port: gfx11 WER/TTFS recorded, CPU smoke passes with matching transcripts and CPU RTF recorded (or approved infeasibility); Vulkan smoke of ASR/TTS packages documented; clean-machine deployment runbook | M4, M5 |
+| **M2 Model plane + live bridge** | Install `hrx-loom` SDK + fetch models (cache); hub `models` clients (HTTP profiles SSE/PCM/voices/transcriptions/systemone), role registry, fakes; utterance-upload recognizer + deterministic Loom fixtures; optional control-sensor streaming and optional spike against upstream #2056 head ref; `asr listen`, `tts say`, `models status` | Client conformance against Loom CPU fixtures; finite transcription + phrase TTS against fixture/Loom GPU; single `loom-serve` role→deployment map validated by `doctor`; time-to-final / first-audio / RTF timings recorded; failure-mode tests; upstream live path tracked in the WIP inventory (no fork endpoint required) | M0; parallel with M1 |
+| **M3 Turn loop v0** | PTT + turn controller; pre-roll + utterance buffer; deterministic VAD/PTT commit + timeout; full-context transcription at commit; chat SSE; phrase chunker; TTS streaming; **bounded-response gate** (speakability/length check + gist-or-whole offer + spoken-time cap); barge-in generations; conversation state; trace + replay | Scripted e2e: fixture audio → hub (sim audio backend) → Loom fixture servers passes in CI; live PTT conversation ("shit-talking friend" persona) with local models; ASCII-art/code/long reply is held and offered instead of auto-spoken; barge-in cuts audio and next turn's prompt contains spoken prefix; `trace last` shows stage timings | M1, M2 |
+| **M4 Decisions + always-on** | Deterministic gates stay baseline; SystemOne wrapper + template/threshold config; port a decision model package to Loom; Smart Turn v3 and/or text EOU; VAD/activity model; wake word **"muppet"** in Loom (phrase feasibility checked early); conversation window linger/timeout policy; RNNoise; `decide`, `monitor`, `signal analyze` | Wake word "muppet" starts a session and opens a conversation window (follow-up turns with no re-wake; idle timeout/"stop" closes); no model receives mic audio outside gated utterances; EOU decision logged with probabilities and beats fixed timeout on fixtures; backchannel vs interrupt fixtures; denoise toggle changes ASR input (A/B logged); decision fallbacks tested | M3 |
+| **M5 Agents + content routing** | `AgentSession` trait + companion session + **OpenCode session adapter** (named per-topic workspace dirs, `AGENTS.md` persona, e.g. movie shit-talking forked per movie); submissions, status, announcements; content bus virtual sink; duck rules for content vs response/sfx; SFX assets; `agents.*` CLI | Voice "ask <agent> …" creates/resumes a named OpenCode session in a topic workspace and acknowledges; completion announcement queued/announced by policy; OpenCode output that is long/non-speakable goes through the bounded-reply offer; music through `media_hub.content` ducks −12 dB during response and restores; cancel/timeout tests | M3 |
+| **M6 Surfaces + portability + quality models** | `mh.surface.v1` server + reference remote client; surface capabilities/arbitration; WebRTC spike; Vulkan/SPIR-V validation on GPU 1/target; first ASR quality port (Qwen3-ASR family / Confucius4-R2T2 or Nemotron 3.5 Streaming) on **gfx11 + x86-64 CPU (`task`)** with verify-late final comparison; TTS provider selection / port ladder candidate (D19); model ports as needed; systemd unit; archive assets per `sw-4fe` | Reference client does PTT/wake and receives streamed transcript/TTS over WS with cancellation; ASR quality port: gfx11 WER/TTFS recorded, CPU smoke passes with matching transcripts and CPU RTF recorded (or approved infeasibility); TTS provider chosen from evaluated candidates (or decision deferred with notes); Vulkan smoke of ASR/TTS packages documented; clean-machine deployment runbook | M4, M5 |
 
 **Testing strategy**
 
@@ -851,6 +945,12 @@ locks this design):
   (`fixture/speech`, `fixture/recognition`, `fixture/decision`) so CI needs no
   GPU or weights; the same client code hits learned packages on GPU 1.
 - Fake model server for timeouts, disconnects, malformed events, slow readers.
+- Bounded-reply tests: ASCII art, code blocks, tables, URLs and over-long
+  replies are held and offered (gist/whole) instead of auto-spoken; sanitized
+  speakable text; per-turn cap pauses with "shall I go on?".
+- Gate tests: no ASR/model request carries audio outside a gated utterance or
+  an open conversation window; wake "muppet" opens/extends the window; idle
+  timeout/"stop" closes it.
 - Media-distractor fixtures (movie dialogue, game audio under the mic) for
   wake word/address/EOU robustness; patience fixtures (long thinking pauses
   mid-utterance, quiet stretches, rapid short quips); latency budget measured
@@ -874,48 +974,40 @@ locks this design):
 | Latency on smaller machine | Streaming everywhere; model sizing by role in config; benchmark in M6; text decisions are tiny compared with chat |
 | Vulkan/SPIR-V gaps | Validate early (M2/M6 spikes); RDNA3 native is the fallback target on AMD hardware |
 | Barge-in mistakes (false triggers) | Two-stage duck → decision; logged evidence; tune thresholds on fixtures and real use |
+| Runaway / unspeakable agent text read aloud (ASCII art, code, essays) | Three-layer bounded-reply gate (§2.5): speak-friendly prompt + model-free speakability/length check with gist-or-whole offer + per-turn spoken-time cap |
 | Scope creep into a framework | One owner per concern, traits only at real seams, CLI/RPC/JSON as the interface; non-goals list enforced in review |
 | Privacy / misuse of voice | Local-only defaults, explicit recording taps, voice not an authenticator, policy-gated actions, logged decisions |
 
-## 6. Open questions for review
+## 6. Review resolutions and remaining open items
 
-1. **Language and shape.** Rust workspace, single `media-hub` binary with
-   `serve` + RPC CLI (recommended) — or Python monolith for faster hacking?
-2. **Live ASR path.** Align with upstream's realtime/speech WIP — hub adapter
-   + finite fallback now, optional spike against the preserved #2056 head ref,
-   no competing fork endpoint (recommended after the WIP inventory) — or build
-   our own short-term bridge anyway?
-3. **Decision layer in v0.** Model-driven `turn_complete`/`barge_in`/
-   `intent_route` from M3–M4 with deterministic fallbacks (recommended), or
-   PTT + silence timeout first and decisions later?
-4. **Wake word phrase(s) and placement.** Hub-side first (recommended, with a
-   Loom CPU model) or wait for a discrete device that does its own?
-5. **Agent bridge first adapter.** Which comes first: companion-only
-   (Loom chat role), Loom chat sessions with tools, a CLI coding agent, or an
-   A2A/ACP endpoint? What are the first concrete agent tasks to drive by
-   voice?
-6. **TTS voice/persona.** Start with a stock Pocket TTS voice; when do we
-   register a custom voice (and whose recording)?
-7. **Ducking scope.** Hub-managed content + `media_hub.content` virtual sink
-   (recommended) vs also ducking arbitrary PipeWire applications via node
-   volumes?
-8. **Target machine budget.** CPU/GPU/RAM of the smaller RDNA3/Vulkan machine,
-   to size chat/ASR/TTS model choices per role?
-9. **Retention/privacy default.** Event log retains transcripts and decisions
-   by default, raw audio only via explicit tap/recording (recommended) — or
-   audio retention off always?
-10. **Lock-in mechanics.** After review: mark this doc accepted, create ADRs
-    for any changed decisions, and split §5 milestones into beads with
-    dependencies.
-11. **Quality ASR on smaller hardware (deferred).** W7900 is locked for v0.
-    When RX 9070 16 GB or Vulkan comes up: which model budget fits alongside
-    chat + TTS (quantized Qwen3-ASR-1.7B, 0.6B variant, Granite 470M or Cohere
-    Nano), and which languages must v1 cover beyond English?
-12. **Media context (deferred by v0 assumption).** v0 is a sideband
-    earbud+mic conversation with the primary content outside the hub: no
-    content tap, ducking, or shared watching context. The content bus/tap
-    seam stays for later; revisit when layering shared context.
-13. **TTFS budget.** Is ≤ 250 ms p50 / ≤ 500 ms p95 from last speech sample
-    to final transcript on W7900 the right allocation (see
-    [ASR options and latency](asr-options-and-latency.md)), or should
-    recognition get a larger share of the turn budget?
+Resolved 2026-12-25 (`sw-dt8`); answers folded into the sections above, and
+changed/added decisions are in [ADRs](adr/README.md).
+
+| # | Question | Resolution |
+| --- | --- | --- |
+| 1 | Language and shape | **Rust** workspace, single `media-hub` binary (`serve` + RPC CLI). Python only for utility/scripting. Optional inference host's language (C++ or Bazel-style Rust) deferred to when/if it's built (D1, ADR-0001) |
+| 2 | Live ASR path | Align with upstream realtime/speech WIP; hub adapter + finite HTTP fallback now; optional read-only spike at #2056; no competing fork endpoint (D4, §3.4) |
+| 3 | Decision layer in v0 | **Deterministic local preprocessing gates + classic fallbacks are the baseline** (they may ship as the only implementation); model-driven decisions layer on top and may stay absent. No hot-mic streaming to models (D6, D15, ADR-0002) |
+| 4 | Wake word phrase/placement | **"muppet"**, hub-side with a local CPU Loom analyzer first; externally segmented wake (detector opens a window; no model hears an open mic). PTT first in M3; **conversation windows** (lingering hot window, segmented utterances, idle/"stop" closes) are the intended experience, tuned by feel (D16, ADR-0003) |
+| 5 | Agent bridge / companion harness | Companion is a **"shit-talking friend"** with a persona prompt. First external adapter = **OpenCode session** in a named per-topic workspace directory whose `AGENTS.md` is the persona (e.g. movie shit-talking forked per movie); a custom harness may replace it — this is the main area to hack after basics (D18, ADR-0004) |
+| 6 | TTS voice/persona | **Provider selection open**, treated like ASR (survey + port ladder, quality first). Pocket TTS is bring-up only, not a locked engine; voice/persona later (D19, ADR-0005) |
+| 7 | Ducking scope | Deferred with the v0 sideband assumption (§1.1) |
+| 8 | Smaller-machine budget | Deferred; W7900 locked for v0 |
+| 9 | Retention/privacy default | Defaults as drafted (transcripts/decisions in the local event log, raw audio only via explicit taps); retention/rotation numbers deferred |
+| 10 | Lock-in mechanics | Done: doc accepted; ADRs written; milestones M0–M6 split into beads (epic `sw-fr2`: `sw-fr2.1` M0 → `.2` M1 /.3 M2 → `.4` M3 → `.5` M4 /.6 M5 → `.7` M6) |
+| 11 | Smaller-hardware quality / languages | Deferred; **v0 interaction is English-only** (D20) |
+| 12 | Media context tap | Deferred (sideband assumption; content bus seam stays) |
+| 13 | TTFS budget | ≤ 250 ms p50 / ≤ 500 ms p95 on W7900 accepted as a **starting target**; revisit when `sw-gra.4` and real turns give measurements |
+
+**Intentionally still open (non-blocking):**
+
+- TTS provider/voice choice (D19); wake-word phrase fallback if "muppet" can't
+  be made reliable with the chosen model.
+- Agent harness shape beyond the OpenCode adapter (D18) — experimental.
+- Turn-taking and speech-gate defaults: pre-roll (400 ms), conversation
+  window linger (20 s), bounded-reply thresholds (~600 chars / ~20 s estimate,
+  ~90 s per-turn cap), announcement queue policy (queue while busy, announce
+  when idle, urgent only if explicitly flagged) — dealer's-choice defaults in
+  config, tuned by feel.
+- Log retention/rotation numbers; smaller-machine specs and v1 languages;
+  media content tap.

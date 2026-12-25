@@ -4,8 +4,9 @@ Agent media hub for managing audio, ASR, and TTS streams, built on top of
 [HRX / Loom](https://github.com/ROCm/hrx-system) (via the `stellarmuppet/hrx-system`
 fork).
 
-Status: early setup and design. The repository is intentionally light on
-dependencies and is being developed analysis/design first.
+Status: v0 design accepted (2026-12-25); implementation milestones are beads
+under epic `sw-fr2` (M0–M6). The repository is intentionally light on
+dependencies.
 
 ## Workspace
 
@@ -20,8 +21,9 @@ archiving, and beads workflow.
 
 ## Design
 
-- [High-level design (draft for review)](docs/design/high-level-design.md)
+- [High-level design (accepted v0)](docs/design/high-level-design.md)
 - [Design status and resume notes](docs/design/status.md) — living snapshot
+- [v0 design ADRs](docs/design/adr/README.md) — decisions changed/added at design lock
 - [Models and prior art survey](docs/design/model-and-prior-survey.md)
 - [HRX / Loom audio serving surface analysis](docs/analysis/loom-audio-serving-surface.md)
 - [Loom upstream WIP inventory (speech, realtime, media, serving)](docs/analysis/loom-upstream-wip-inventory.md)
