@@ -1,0 +1,12 @@
+[package]
+name = "media-hub-audio-pipewire"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+media-hub-audio = { path = "../audio" }
+pipewire = { version = "0.10", features = ["v0_3_44"] }
+libspa-sys = "0.10"
+serde_json.workspace = true
+thiserror.workspace = true

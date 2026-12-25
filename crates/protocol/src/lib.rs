@@ -5,6 +5,7 @@
 //! log header, decision question/outcome shapes, and the `mh.surface.v1`
 //! binary audio frame header.
 
+pub mod audio;
 pub mod decision;
 pub mod event;
 pub mod ids;
@@ -13,6 +14,7 @@ pub mod rpc;
 pub mod schema;
 pub mod surface;
 
+pub use audio::*;
 pub use decision::*;
 pub use event::*;
 pub use ids::*;

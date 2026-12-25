@@ -18,6 +18,7 @@ fn setup() -> (tempfile::TempDir, RuntimePaths, Config, Arc<Service>) {
     let state_dir = tmp.path().join("state");
     let config_path = tmp.path().join("config.toml");
     let mut config = Config::default();
+    config.audio.backend = "simulated".to_owned();
     config.hub.socket_path = Some(socket_path.clone());
     config.hub.state_dir = Some(state_dir.clone());
     let paths = RuntimePaths {
@@ -73,13 +74,25 @@ async fn status_version_describe_config_metrics_roundtrip() {
     assert_eq!(status.pid, std::process::id());
     assert_eq!(status.socket_path, paths.socket_path.display().to_string());
     assert_eq!(status.state_dir, paths.state_dir.display().to_string());
-    assert_eq!(status.event_count, 1);
-    assert_eq!(status.ring_len, 1);
+    // audio.started (emitted by Service::new) + the test's system.started.
+    assert_eq!(status.event_count, 2);
+    assert_eq!(status.ring_len, 2);
     assert!(!status.config_exists);
     assert!(status.log_path.ends_with("hub.jsonl"));
     let names: Vec<&str> = status.subsystems.iter().map(|s| s.name.as_str()).collect();
     assert!(names.contains(&"audio") && names.contains(&"models"));
-    assert!(status.subsystems.iter().all(|s| s.state == "stub"));
+    let audio = status
+        .subsystems
+        .iter()
+        .find(|s| s.name == "audio")
+        .unwrap();
+    assert_eq!(audio.state, "ready");
+    assert!(audio.detail.contains("simulated"));
+    assert!(status
+        .subsystems
+        .iter()
+        .filter(|s| s.name != "audio")
+        .all(|s| s.state == "stub"));
 
     let describe: DescribeResult = call(&mut client, methods::SYSTEM_DESCRIBE, None)
         .await
@@ -106,7 +119,9 @@ async fn status_version_describe_config_metrics_roundtrip() {
     let metrics: MetricsResult = call(&mut client, methods::SYSTEM_METRICS, None)
         .await
         .unwrap();
-    assert!(metrics.text.contains("media_hub_events_total 1"));
+    assert!(metrics.text.contains("media_hub_events_total 2"));
+    assert!(metrics.text.contains("media_hub_audio_simulated 1"));
+    assert!(metrics.text.contains("media_hub_audio_quanta_rendered 0"));
     assert!(metrics.text.contains("media_hub_events_ring_capacity"));
     assert!(metrics.text.contains("media_hub_rpc_requests_total"));
 }
@@ -161,7 +176,8 @@ async fn doctor_reports_missing_loom_as_warning_and_bad_endpoint_as_error() {
     let socket = report.checks.iter().find(|c| c.name == "socket").unwrap();
     assert_eq!(socket.status, CheckStatus::Ok);
     let audio = report.checks.iter().find(|c| c.name == "audio").unwrap();
-    assert_eq!(audio.status, CheckStatus::Warn);
+    assert_eq!(audio.status, CheckStatus::Ok);
+    assert!(audio.detail.contains("simulated"));
 
     // Point config at a dead Loom socket, reload, and check doctor reports it.
     std::fs::write(
@@ -259,6 +275,7 @@ async fn reload_and_trace_roundtrip_including_failed_reload() {
     assert_eq!(
         kinds,
         vec![
+            KIND_AUDIO_STARTED,
             KIND_SYSTEM_STARTED,
             KIND_SYSTEM_RELOAD,
             KIND_SYSTEM_RELOAD_FAILED

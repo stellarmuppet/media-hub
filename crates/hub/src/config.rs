@@ -74,6 +74,9 @@ impl Default for SurfaceConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioSection {
+    /// Audio backend: `auto` (PipeWire if reachable, else simulated),
+    /// `pipewire`, or `simulated`.
+    pub backend: String,
     pub default_source: Option<String>,
     pub default_sink: Option<String>,
     /// Virtual sink node name exported for content audio (M1/M5).
@@ -81,13 +84,37 @@ pub struct AudioSection {
     pub duck_rules: Vec<DuckRuleConfig>,
 }
 
+/// Initial duck rules matching design §2.3 examples: response ducks content
+/// -12 dB, sfx ducks content -6 dB, both with 150 ms attack / 400 ms release.
+pub fn default_duck_rules() -> Vec<DuckRuleConfig> {
+    vec![
+        DuckRuleConfig {
+            id: Some("duck.response-content".to_owned()),
+            when: "response".to_owned(),
+            target: "content".to_owned(),
+            db: -12.0,
+            attack_ms: 150,
+            release_ms: 400,
+        },
+        DuckRuleConfig {
+            id: Some("duck.sfx-content".to_owned()),
+            when: "sfx".to_owned(),
+            target: "content".to_owned(),
+            db: -6.0,
+            attack_ms: 150,
+            release_ms: 400,
+        },
+    ]
+}
+
 impl Default for AudioSection {
     fn default() -> Self {
         Self {
+            backend: "auto".to_owned(),
             default_source: None,
             default_sink: None,
             content_sink: "media_hub.content".to_owned(),
-            duck_rules: Vec::new(),
+            duck_rules: default_duck_rules(),
         }
     }
 }
@@ -95,9 +122,11 @@ impl Default for AudioSection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DuckRuleConfig {
+    /// Optional stable rule id; generated when unset.
+    pub id: Option<String>,
     /// Stream class that triggers ducking, e.g. `"response"` or `"sfx"`.
     pub when: String,
-    /// Target stream/bus to duck, e.g. `"content"`.
+    /// Target bus to duck, e.g. `"content"` or `"bus:content"`.
     pub target: String,
     pub db: f64,
     pub attack_ms: u64,
@@ -107,6 +136,7 @@ pub struct DuckRuleConfig {
 impl Default for DuckRuleConfig {
     fn default() -> Self {
         Self {
+            id: None,
             when: String::new(),
             target: String::new(),
             db: -12.0,
@@ -304,6 +334,56 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.audio.content_sink.trim().is_empty() {
         errors.push("audio.content_sink must not be empty".to_owned());
     }
+    if !matches!(
+        config.audio.backend.as_str(),
+        "auto" | "pipewire" | "simulated"
+    ) {
+        errors.push("audio.backend must be one of auto, pipewire, simulated".to_owned());
+    }
+    let is_bus_target = |target: &str| -> bool {
+        let t = target.trim();
+        t == "interaction"
+            || t == "content"
+            || t == "master"
+            || t.strip_prefix("bus:")
+                .is_some_and(|rest| matches!(rest, "interaction" | "content" | "master"))
+    };
+    let mut duck_ids = BTreeSet::new();
+    for (index, rule) in config.audio.duck_rules.iter().enumerate() {
+        if !matches!(
+            rule.when.trim().to_ascii_lowercase().as_str(),
+            "response" | "sfx" | "content" | "announcement"
+        ) {
+            errors.push(format!(
+                "audio.duck_rules[{index}].when must be one of response, sfx, content, announcement"
+            ));
+        }
+        if !is_bus_target(&rule.target) {
+            errors.push(format!(
+                "audio.duck_rules[{index}].target must be a bus (interaction, content, master, or bus:<name>)"
+            ));
+        }
+        if !rule.db.is_finite() || !(-80.0..=0.0).contains(&rule.db) {
+            errors.push(format!(
+                "audio.duck_rules[{index}].db must be within -80..=0 dB"
+            ));
+        }
+        if rule.attack_ms > 60_000 || rule.release_ms > 60_000 {
+            errors.push(format!(
+                "audio.duck_rules[{index}].attack_ms/release_ms must be <= 60000"
+            ));
+        }
+        if let Some(id) = &rule.id {
+            let id = id.trim();
+            if id.is_empty() || id.chars().any(char::is_whitespace) {
+                errors.push(format!(
+                    "audio.duck_rules[{index}].id must be non-empty without whitespace"
+                ));
+            } else if !duck_ids.insert(id.to_owned()) {
+                errors.push(format!("duplicate audio duck rule id '{id}'"));
+            }
+        }
+    }
     let mut surface_ids = BTreeSet::new();
     for (index, surface) in config.surfaces.iter().enumerate() {
         if surface.id.trim().is_empty() {
@@ -369,6 +449,12 @@ mod tests {
         assert_eq!(config.speech.max_auto_speak_estimate_ms, 20_000);
         assert_eq!(config.speech.max_turn_speech_ms, 90_000);
         assert_eq!(config.audio.content_sink, "media_hub.content");
+        assert_eq!(config.audio.backend, "auto");
+        assert_eq!(config.audio.duck_rules.len(), 2);
+        assert_eq!(config.audio.duck_rules[0].when, "response");
+        assert_eq!(config.audio.duck_rules[0].db, -12.0);
+        assert_eq!(config.audio.duck_rules[1].when, "sfx");
+        assert_eq!(config.audio.duck_rules[1].db, -6.0);
         assert!(config.policy.confirm_privileged);
         assert!(!config.policy.record_raw_audio);
         assert!(config.policy.retention_days.is_none());

@@ -119,6 +119,139 @@ enum Command {
         #[command(subcommand)]
         command: TraceCommand,
     },
+    /// Audio plane methods (graph, mixing, ducking, taps, record/play, monitor).
+    Audio {
+        #[command(subcommand)]
+        command: AudioCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AudioCommand {
+    /// Backend, timeline, devices, graph, monitor, and content summary.
+    Status,
+    /// List discovered audio sources/sinks and the content sink.
+    Devices,
+    /// Print the logical audio graph snapshot.
+    Graph,
+    /// Add a link (stream -> bus, bus -> bus, bus -> sink, source -> stream).
+    Link { from: String, to: String },
+    /// Remove a link.
+    Unlink { from: String, to: String },
+    /// Set or adjust stream/bus gain in dB (e.g. `audio gain content.music -6dB`).
+    Gain {
+        target: String,
+        /// dB value, e.g. `-6`, `-6dB`, `3.5`.
+        #[arg(allow_hyphen_values = true)]
+        db: String,
+        /// Add to the current gain instead of replacing it.
+        #[arg(long)]
+        delta: bool,
+    },
+    /// Mute a stream or bus (use --off to unmute).
+    Mute {
+        target: String,
+        #[arg(long)]
+        off: bool,
+    },
+    /// Inspect or edit duck rules.
+    Duck {
+        #[command(subcommand)]
+        command: AudioDuckCommand,
+    },
+    /// Add or remove non-destructive taps.
+    Tap {
+        #[command(subcommand)]
+        command: AudioTapCommand,
+    },
+    /// Record mono 48 kHz WAV from a source (or `tap:<name>` snapshot).
+    Record {
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        seconds: f64,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Play a WAV file on a stream (default `sfx.<file stem>`).
+    Play {
+        file: PathBuf,
+        #[arg(long)]
+        stream: Option<String>,
+        /// Stream class: response, sfx, content, or announcement.
+        #[arg(long)]
+        class: Option<String>,
+        /// Mark an announcement urgent so it preempts an active response.
+        #[arg(long)]
+        urgent: bool,
+    },
+    /// Start/stop live level metering.
+    Monitor {
+        #[command(subcommand)]
+        command: AudioMonitorCommand,
+    },
+    /// Virtual content sink/bus status.
+    Content {
+        #[command(subcommand)]
+        command: AudioContentCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AudioDuckCommand {
+    /// List duck rules with current applied attenuation.
+    List,
+    /// Add a duck rule.
+    Add {
+        /// Triggering stream class (`--by response|sfx|content|announcement`).
+        #[arg(long = "by")]
+        by: String,
+        /// Target bus to duck (`content`, `bus:content`, `master`, ...).
+        #[arg(long)]
+        target: String,
+        #[arg(long, allow_hyphen_values = true)]
+        db: f64,
+        #[arg(long, default_value_t = 150)]
+        attack_ms: u32,
+        #[arg(long, default_value_t = 400)]
+        release_ms: u32,
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Remove a duck rule by id.
+    Remove { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum AudioTapCommand {
+    /// Add a tap (ring defaults to 10 s).
+    Add {
+        target: String,
+        #[arg(long)]
+        name: String,
+        /// Ring length, e.g. `10s`, `500ms`, or milliseconds.
+        #[arg(long)]
+        ring: Option<String>,
+    },
+    /// Remove a tap by name.
+    Remove { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum AudioMonitorCommand {
+    /// Start metering a source (default: local.default).
+    Start {
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Stop metering and print the level summary.
+    Stop,
+}
+
+#[derive(Debug, Subcommand)]
+enum AudioContentCommand {
+    /// Show content sink/bus status and current ducking.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -582,6 +715,510 @@ async fn run(cli: Cli) -> Result<u8, CliError> {
                 }
             }
         }
+        Command::Audio { command } => {
+            let paths = resolve_client_paths(config_flag)?;
+            let mut client = connect(&paths).await?;
+            run_audio_command(&mut client, command, json).await
+        }
+    }
+}
+
+fn parse_db(text: &str) -> Result<f32, CliError> {
+    let trimmed = text.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let number = lower.strip_suffix("db").unwrap_or(&lower).trim().to_owned();
+    number
+        .parse::<f32>()
+        .map_err(|_| CliError::usage(format!("invalid dB value '{text}' (try -6 or -6dB)")))
+}
+
+fn parse_ring_ms(text: &str) -> Result<u32, CliError> {
+    let trimmed = text.trim().to_ascii_lowercase();
+    let (number, multiplier) = if let Some(rest) = trimmed.strip_suffix("ms") {
+        (rest, 1.0_f64)
+    } else if let Some(rest) = trimmed.strip_suffix('s') {
+        (rest, 1000.0_f64)
+    } else {
+        (trimmed.as_str(), 1.0_f64)
+    };
+    let value: f64 = number.trim().parse().map_err(|_| {
+        CliError::usage(format!("invalid ring duration '{text}' (try 10s or 500ms)"))
+    })?;
+    let ms = (value * multiplier).round();
+    if !ms.is_finite() || ms < 0.0 || ms > u32::MAX as f64 {
+        return Err(CliError::usage(format!("invalid ring duration '{text}'")));
+    }
+    Ok(ms as u32)
+}
+
+fn print_monitor(monitor: &MonitorStatus) {
+    println!(
+        "monitor: {} source={} frames={} quanta={} active_quanta={} rms={:.2}dB peak={:.2}dB peak_hold={:.2}dB",
+        if monitor.active { "active" } else { "stopped" },
+        monitor.source.as_deref().unwrap_or("-"),
+        monitor.frames,
+        monitor.quanta,
+        monitor.active_quanta,
+        monitor.rms_db,
+        monitor.peak_db,
+        monitor.peak_hold_db,
+    );
+}
+
+fn print_duck_rule(rule: &DuckRuleInfo) {
+    println!(
+        "rule {}: when={} target={} db={:.1} attack_ms={} release_ms={} active={} current_db={:.2}",
+        rule.id,
+        rule.when,
+        rule.target,
+        rule.db,
+        rule.attack_ms,
+        rule.release_ms,
+        rule.active,
+        rule.current_db
+    );
+}
+
+fn print_audio_graph_parts(result: &GraphSnapshot) {
+    println!(
+        "backend: {} (simulated={}) content_sink: {} exported={}",
+        result.backend, result.simulated, result.content_sink, result.content_exported
+    );
+    println!("buses:");
+    for bus in &result.buses {
+        println!(
+            "  {} gain={:.1}dB muted={}",
+            bus.name, bus.gain_db, bus.muted
+        );
+    }
+    println!("streams:");
+    if result.streams.is_empty() {
+        println!("  (none)");
+    }
+    for stream in &result.streams {
+        println!(
+            "  {} class={} channels={} gain={:.1}dB muted={} state={}",
+            stream.name, stream.class, stream.channels, stream.gain_db, stream.muted, stream.state
+        );
+    }
+    println!("links:");
+    for link in &result.links {
+        println!("  {} -> {}", link.from, link.to);
+    }
+    println!("duck_rules:");
+    if result.duck_rules.is_empty() {
+        println!("  (none)");
+    }
+    for rule in &result.duck_rules {
+        print_duck_rule(rule);
+    }
+    if !result.taps.is_empty() {
+        println!("taps:");
+        for tap in &result.taps {
+            println!(
+                "  {} -> {} ring_ms={} channels={} retained_frames={}",
+                tap.name, tap.target, tap.ring_ms, tap.channels, tap.retained_frames
+            );
+        }
+    }
+}
+
+async fn run_audio_command(
+    client: &mut RpcClient,
+    command: AudioCommand,
+    json: bool,
+) -> Result<u8, CliError> {
+    match command {
+        AudioCommand::Status => {
+            let result: AudioStatusResult = call(client, methods::AUDIO_STATUS, None).await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "backend: {} (simulated={}) detail: {}",
+                    result.backend, result.simulated, result.backend_detail
+                );
+                println!(
+                    "format: {} Hz F32 stereo mix (analysis {} Hz, quantum {} frames)",
+                    result.format.sample_rate,
+                    result.format.analysis_sample_rate,
+                    result.format.quantum_frames
+                );
+                println!(
+                    "timeline: frame={} ts_mono_ms={} started_wall_ms={}",
+                    result.timeline.frame,
+                    result.timeline.ts_mono_ms,
+                    result.timeline.started_wall_ms
+                );
+                println!(
+                    "devices: sources={} sinks={} default_source={} default_sink={}",
+                    result.sources.len(),
+                    result.sinks.len(),
+                    result.default_source,
+                    result.default_sink
+                );
+                println!(
+                    "content: sink={} exported={} active={} queued_frames={} frames_received={} duck_db={:.2}",
+                    result.content.sink_name,
+                    result.content.exported,
+                    result.content.active,
+                    result.content.queued_frames,
+                    result.content.frames_received,
+                    result.content.duck_db
+                );
+                print_monitor(&result.monitor);
+                println!(
+                    "counters: quanta={} frames={} clips={} captured_samples={} content_frames={}",
+                    result.counters.quanta_rendered,
+                    result.counters.frames_rendered,
+                    result.counters.clips_played,
+                    result.counters.samples_captured,
+                    result.counters.content_frames_received
+                );
+                let snapshot = GraphSnapshot {
+                    backend: result.backend,
+                    simulated: result.simulated,
+                    content_sink: result.content_sink,
+                    content_exported: result.content_exported,
+                    sources: result.sources,
+                    sinks: result.sinks,
+                    buses: result.buses,
+                    streams: result.streams,
+                    links: result.links,
+                    taps: result.taps,
+                    duck_rules: result.duck_rules,
+                };
+                print_audio_graph_parts(&snapshot);
+            }
+            Ok(0)
+        }
+        AudioCommand::Devices => {
+            let result: DevicesResult = call(client, methods::AUDIO_DEVICES, None).await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "backend: {} (simulated={}) content_sink: {} exported={}",
+                    result.backend, result.simulated, result.content_sink, result.content_exported
+                );
+                println!("sources:");
+                for device in &result.sources {
+                    println!(
+                        "  {}{} — {}",
+                        device.id,
+                        if device.is_default { " [default]" } else { "" },
+                        device.description
+                    );
+                }
+                println!("sinks:");
+                for device in &result.sinks {
+                    println!(
+                        "  {}{} — {}",
+                        device.id,
+                        if device.is_default { " [default]" } else { "" },
+                        device.description
+                    );
+                }
+            }
+            Ok(0)
+        }
+        AudioCommand::Graph => {
+            let result: GraphSnapshot = call(client, methods::AUDIO_GRAPH, None).await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                print_audio_graph_parts(&result);
+            }
+            Ok(0)
+        }
+        AudioCommand::Link { from, to } => {
+            let result: LinkResult = call(
+                client,
+                methods::AUDIO_LINK,
+                Some(json!({"from": from, "to": to})),
+            )
+            .await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "linked {} -> {} (trace {})",
+                    result.from, result.to, result.trace_id
+                );
+            }
+            Ok(0)
+        }
+        AudioCommand::Unlink { from, to } => {
+            let result: UnlinkResult = call(
+                client,
+                methods::AUDIO_UNLINK,
+                Some(json!({"from": from, "to": to})),
+            )
+            .await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "unlinked {} -> {} (trace {})",
+                    result.from, result.to, result.trace_id
+                );
+            }
+            Ok(0)
+        }
+        AudioCommand::Gain { target, db, delta } => {
+            let db = parse_db(&db)?;
+            let result: GainResult = call(
+                client,
+                methods::AUDIO_GAIN,
+                Some(json!({"target": target, "db": db, "delta": delta})),
+            )
+            .await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "gain {} = {:.1} dB (trace {})",
+                    result.target, result.gain_db, result.trace_id
+                );
+            }
+            Ok(0)
+        }
+        AudioCommand::Mute { target, off } => {
+            let muted = !off;
+            let result: MuteResult = call(
+                client,
+                methods::AUDIO_MUTE,
+                Some(json!({"target": target, "muted": muted})),
+            )
+            .await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "{} {} (trace {})",
+                    if result.muted { "muted" } else { "unmuted" },
+                    result.target,
+                    result.trace_id
+                );
+            }
+            Ok(0)
+        }
+        AudioCommand::Duck { command } => match command {
+            AudioDuckCommand::List => {
+                let result: DuckListResult = call(client, methods::AUDIO_DUCK_LIST, None).await?;
+                if json {
+                    print_json(&result)?;
+                } else if result.rules.is_empty() {
+                    println!("(no duck rules)");
+                } else {
+                    for rule in &result.rules {
+                        print_duck_rule(rule);
+                    }
+                }
+                Ok(0)
+            }
+            AudioDuckCommand::Add {
+                by,
+                target,
+                db,
+                attack_ms,
+                release_ms,
+                id,
+            } => {
+                let result: DuckAddResult = call(
+                    client,
+                    methods::AUDIO_DUCK_ADD,
+                    Some(json!({
+                        "id": id,
+                        "when": by,
+                        "target": target,
+                        "db": db,
+                        "attack_ms": attack_ms,
+                        "release_ms": release_ms,
+                    })),
+                )
+                .await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    println!("added rule (trace {})", result.trace_id);
+                    print_duck_rule(&result.rule);
+                }
+                Ok(0)
+            }
+            AudioDuckCommand::Remove { id } => {
+                let result: DuckRemoveResult =
+                    call(client, methods::AUDIO_DUCK_REMOVE, Some(json!({"id": id}))).await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    println!(
+                        "removed duck rule {} (trace {})",
+                        result.removed, result.trace_id
+                    );
+                }
+                Ok(0)
+            }
+        },
+        AudioCommand::Tap { command } => match command {
+            AudioTapCommand::Add { target, name, ring } => {
+                let ring_ms = match ring.as_deref() {
+                    Some(text) => Some(parse_ring_ms(text)?),
+                    None => None,
+                };
+                let result: TapAddResult = call(
+                    client,
+                    methods::AUDIO_TAP_ADD,
+                    Some(json!({"target": target, "name": name, "ring_ms": ring_ms})),
+                )
+                .await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    println!(
+                        "tap {} -> {} ring_ms={} channels={} (trace {})",
+                        result.tap.name,
+                        result.tap.target,
+                        result.tap.ring_ms,
+                        result.tap.channels,
+                        result.trace_id
+                    );
+                }
+                Ok(0)
+            }
+            AudioTapCommand::Remove { name } => {
+                let result: TapRemoveResult = call(
+                    client,
+                    methods::AUDIO_TAP_REMOVE,
+                    Some(json!({"name": name})),
+                )
+                .await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    println!("removed tap {} (trace {})", result.removed, result.trace_id);
+                }
+                Ok(0)
+            }
+        },
+        AudioCommand::Record {
+            source,
+            seconds,
+            out,
+        } => {
+            let out_text = out.display().to_string();
+            let result: RecordResult = call(
+                client,
+                methods::AUDIO_RECORD,
+                Some(json!({"source": source, "seconds": seconds, "out": out_text})),
+            )
+            .await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "recorded {} frames ({:.3} s, {} Hz mono) from {} -> {} (peak {:.2} dBFS, rms {:.2} dBFS, {} bytes, trace {})",
+                    result.frames,
+                    result.frames as f64 / result.sample_rate as f64,
+                    result.sample_rate,
+                    result.source,
+                    result.out,
+                    result.peak_db,
+                    result.rms_db,
+                    result.bytes,
+                    result.trace_id
+                );
+            }
+            Ok(0)
+        }
+        AudioCommand::Play {
+            file,
+            stream,
+            class,
+            urgent,
+        } => {
+            let file_text = file.display().to_string();
+            let result: PlayResult = call(
+                client,
+                methods::AUDIO_PLAY,
+                Some(json!({
+                    "file": file_text,
+                    "stream": stream,
+                    "class": class,
+                    "urgent": urgent,
+                })),
+            )
+            .await?;
+            if json {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "{} {} from {} ({} frames, {} ms{}) (trace {})",
+                    result.outcome,
+                    result.stream,
+                    result.file,
+                    result.frames,
+                    result.duration_ms,
+                    if result.queued { ", was queued" } else { "" },
+                    result.trace_id
+                );
+            }
+            Ok(0)
+        }
+        AudioCommand::Monitor { command } => match command {
+            AudioMonitorCommand::Start { source } => {
+                let result: MonitorStartResult = call(
+                    client,
+                    methods::AUDIO_MONITOR_START,
+                    Some(json!({"source": source})),
+                )
+                .await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    print_monitor(&result.monitor);
+                    println!("trace {}", result.trace_id);
+                }
+                Ok(0)
+            }
+            AudioMonitorCommand::Stop => {
+                let result: MonitorStopResult =
+                    call(client, methods::AUDIO_MONITOR_STOP, None).await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    print_monitor(&result.monitor);
+                    println!("trace {}", result.trace_id);
+                }
+                Ok(0)
+            }
+        },
+        AudioCommand::Content { command } => match command {
+            AudioContentCommand::Status => {
+                let result: ContentStatusResult =
+                    call(client, methods::AUDIO_CONTENT_STATUS, None).await?;
+                if json {
+                    print_json(&result)?;
+                } else {
+                    println!(
+                        "content sink: {} exported={} active={} queued_frames={} frames_received={}",
+                        result.sink_name,
+                        result.exported,
+                        result.active,
+                        result.queued_frames,
+                        result.frames_received
+                    );
+                    println!(
+                        "bus {} gain={:.1}dB muted={} stream {} duck_db={:.2}",
+                        result.bus, result.gain_db, result.muted, result.stream, result.duck_db
+                    );
+                    for rule in &result.duck_rules {
+                        print_duck_rule(rule);
+                    }
+                }
+                Ok(0)
+            }
+        },
     }
 }
 
@@ -630,6 +1267,7 @@ async fn run_serve(config_flag: Option<&Path>) -> Result<u8, CliError> {
         None,
         json!({ "pid": std::process::id() }),
     );
+    service.audio().shutdown();
     let _ = std::fs::remove_file(&paths.socket_path);
     result.map_err(|err| CliError::error(format!("server error: {err}")))?;
     Ok(0)

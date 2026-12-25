@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/agents",
   "crates/audio",
+  "crates/audio-pipewire",
   "crates/cli",
   "crates/hub",
   "crates/models",

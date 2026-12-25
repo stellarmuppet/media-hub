@@ -335,6 +335,18 @@ fn dispatch(
     method: &str,
     params: Option<Value>,
 ) -> Result<(Value, Action), RpcError> {
+    if method.starts_with("audio.") {
+        return match crate::audio_rpc::dispatch(service, method, params) {
+            Some(result) => result.map(|value| (value, Action::default())),
+            None => Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                format!("unknown method '{method}'"),
+            )
+            .with_hint(
+                "run `media-hub schema` or `media-hub rpc system.describe` to list methods",
+            )),
+        };
+    }
     let mut action = Action::default();
     let result = match method {
         methods::SYSTEM_VERSION => to_value(service.version_result())?,

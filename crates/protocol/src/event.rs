@@ -11,6 +11,19 @@ pub const KIND_SYSTEM_STOPPING: &str = "system.stopping";
 pub const KIND_SYSTEM_RELOAD: &str = "system.reload";
 pub const KIND_SYSTEM_RELOAD_FAILED: &str = "system.reload_failed";
 pub const KIND_SYSTEM_SHUTDOWN: &str = "system.shutdown";
+pub const KIND_AUDIO_STARTED: &str = "audio.started";
+pub const KIND_AUDIO_LINK: &str = "audio.link";
+pub const KIND_AUDIO_UNLINK: &str = "audio.unlink";
+pub const KIND_AUDIO_GAIN: &str = "audio.gain";
+pub const KIND_AUDIO_MUTE: &str = "audio.mute";
+pub const KIND_AUDIO_DUCK_ADD: &str = "audio.duck.add";
+pub const KIND_AUDIO_DUCK_REMOVE: &str = "audio.duck.remove";
+pub const KIND_AUDIO_TAP_ADD: &str = "audio.tap.add";
+pub const KIND_AUDIO_TAP_REMOVE: &str = "audio.tap.remove";
+pub const KIND_AUDIO_PLAY: &str = "audio.play";
+pub const KIND_AUDIO_RECORD: &str = "audio.record";
+pub const KIND_AUDIO_MONITOR_START: &str = "audio.monitor.start";
+pub const KIND_AUDIO_MONITOR_STOP: &str = "audio.monitor.stop";
 
 /// One typed event in the hub event log and on the `event` notification stream.
 ///

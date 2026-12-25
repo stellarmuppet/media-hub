@@ -14,16 +14,31 @@ ring_capacity = 4096
 # denoise = true
 
 [audio]
-# default_source = "local.default"
-# default_sink = "local.default"
+# Backend: "auto" (PipeWire if reachable, else simulated), "pipewire", or
+# "simulated". Applied at serve start; system.reload does not restart audio.
+backend = "auto"
+# default_source = "local.default"   # or "local.<node.name>"
+# default_sink = "local.default"     # or "local.<node.name>"
 content_sink = "media_hub.content"
 
-# [[audio.duck_rules]]
-# when = "response"
-# target = "content"
-# db = -12.0
-# attack_ms = 150
-# release_ms = 400
+# Duck rules default to the two rules below (design §2.3); specifying any
+# [[audio.duck_rules]] entries replaces the defaults. At runtime edit with
+# `media-hub audio duck add/list/remove`.
+[[audio.duck_rules]]
+id = "duck.response-content"
+when = "response"
+target = "content"
+db = -12.0
+attack_ms = 150
+release_ms = 400
+
+[[audio.duck_rules]]
+id = "duck.sfx-content"
+when = "sfx"
+target = "content"
+db = -6.0
+attack_ms = 150
+release_ms = 400
 
 [models]
 # endpoint = "unix:/run/user/1000/loom.sock"  # or "http://127.0.0.1:8080"

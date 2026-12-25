@@ -133,8 +133,72 @@ fn roles_check(config: &Config) -> DoctorCheck {
     check("roles", CheckStatus::Ok, roles.join(", "))
 }
 
-fn stub_check(name: &str, detail: &str) -> DoctorCheck {
-    check(name, CheckStatus::Warn, detail)
+fn audio_service_check(audio: &crate::audio::AudioStartupInfo) -> DoctorCheck {
+    if audio.backend == "pipewire" {
+        check(
+            "audio",
+            CheckStatus::Ok,
+            format!("PipeWire backend active: {}", audio.detail),
+        )
+    } else if audio.requested_backend == "simulated" {
+        check(
+            "audio",
+            CheckStatus::Ok,
+            format!("simulated backend: {}", audio.detail),
+        )
+    } else if audio.requested_backend == "pipewire" {
+        check_with_hint(
+            "audio",
+            CheckStatus::Error,
+            format!(
+                "PipeWire requested but unavailable: {}",
+                audio.fallback_error.as_deref().unwrap_or("unknown error")
+            ),
+            "check PipeWire (`pactl info`, `pw-cli info 0`) or set [audio] backend = \"auto\" / \"simulated\"",
+        )
+    } else {
+        check_with_hint(
+            "audio",
+            CheckStatus::Warn,
+            format!("simulated fallback: {}", audio.detail),
+            "start PipeWire or set [audio] backend = \"simulated\" to acknowledge the simulated backend",
+        )
+    }
+}
+
+fn audio_offline_check(config: &Config) -> DoctorCheck {
+    if config.audio.backend == "simulated" {
+        return check(
+            "audio",
+            CheckStatus::Ok,
+            "simulated backend configured (no devices needed)",
+        );
+    }
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+    let socket = runtime_dir
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/run/user/1000"))
+        .join("pipewire-0");
+    if socket.exists() {
+        check(
+            "audio",
+            CheckStatus::Ok,
+            format!(
+                "PipeWire runtime socket present at {} (daemon not running; start `media-hub serve`)",
+                socket.display()
+            ),
+        )
+    } else {
+        check_with_hint(
+            "audio",
+            CheckStatus::Warn,
+            format!(
+                "PipeWire runtime socket not found at {} (serve would use the simulated fallback)",
+                socket.display()
+            ),
+            "start PipeWire or set [audio] backend = \"simulated\"",
+        )
+    }
 }
 
 /// Checks performed inside the running daemon (socket is known-good).
@@ -145,6 +209,7 @@ pub fn service_report(
     event_total: u64,
     log_path: &Path,
     subscriptions: u64,
+    audio: &crate::audio::AudioStartupInfo,
 ) -> DoctorReport {
     let mut checks = vec![
         check(
@@ -186,10 +251,7 @@ pub fn service_report(
         ),
         probe_loom(config.models.endpoint.as_deref()),
         roles_check(config),
-        stub_check(
-            "audio",
-            "audio backend is a stub in M0 (PipeWire backend arrives in M1)",
-        ),
+        audio_service_check(audio),
         check(
             "events",
             CheckStatus::Ok,
@@ -273,10 +335,7 @@ pub fn offline_report(
         state_check,
         probe_loom(config.models.endpoint.as_deref()),
         roles_check(config),
-        stub_check(
-            "audio",
-            "audio backend is a stub in M0 (PipeWire backend arrives in M1)",
-        ),
+        audio_offline_check(config),
     ];
     DoctorReport::new(checks)
 }

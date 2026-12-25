@@ -29,6 +29,21 @@ $target_bin doctor
 $target_bin system shutdown
 ```
 
+M1 audio plane (PipeWire if reachable, otherwise the deterministic simulated
+backend; `[audio] backend = "auto"|"pipewire"|"simulated"`):
+
+```sh
+media-hub audio status --json            # backend, timeline, devices, graph summary, monitor, content
+media-hub audio devices                  # local.default + discovered PipeWire sources/sinks
+media-hub audio graph --json             # stable logical graph snapshot (buses/streams/links/taps/duck rules)
+media-hub audio play take.wav --stream sfx.chime
+media-hub audio record --source local.default --seconds 10 --out take.wav
+media-hub audio tap add local.default --ring 10s --name mic.tap
+media-hub audio monitor start | monitor stop
+media-hub audio duck list
+media-hub audio content status
+```
+
 See [docs/implementation-notes.md](docs/implementation-notes.md) for layout,
 wire details, dependency justifications, toolchain setup and CLI reference,
 and [config.example.toml](config.example.toml) for the config shape.

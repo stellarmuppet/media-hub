@@ -103,3 +103,246 @@ media-hub doctor [--json]        # uses the daemon if reachable, else offline ch
 - Doctor probes Loom by connect only (Unix socket or TCP host:port); HTTP
   capability checks arrive with the M2 client.
 - M0 daemon performs no GPU, mic, or network work; subsystems report `stub`.
+
+---
+
+# M1 audio plane (landed 2026-12-25)
+
+Bead `sw-fr2.2`. Design §2.3, §3.2, §5 M1, D2.
+
+## Crates and modules
+
+- `crates/audio` (`media-hub-audio`) — pure DSP + graph + deterministic engine:
+  - `format` — canonical 48 kHz F32 formats, channel conversions, PCM16 helpers.
+  - `resample` — self-contained streaming windowed-sinc resampler (32-tap Hann
+    window, exact fractional phase, per-output weight normalization, cut-off
+    band-limited for downsampling). Justified equivalent to `rubato`: edges
+    only (files, 16 kHz analysis view, 24 kHz TTS), deterministic, no extra
+    dependency; swap behind the same API if measured quality needs more.
+  - `envelope` — `DbEnvelope` (linear-in-dB sample-accurate attack/release
+    ramps; `db_to_amp`/`amp_to_db`, `SILENCE_DB = -120`), `LinearFade` for
+    ≤50 ms preemption fades, `NODE_RAMP_MS = 20` for gain/mute smoothing.
+  - `ring` — lock-free SPSC `SpscRing` (no alloc/lock/I/O; single producer,
+    single consumer) and non-RT `AudioHistory` ring for taps / pre-roll.
+  - `wav` — RIFF/WAVE reader (PCM 8/16/24/32, float 32/64, extensible, 1–8
+    channels) and canonical PCM16 writer.
+  - `signal_gen` — deterministic simulated source (440 Hz sine, peak 0.125
+    = -18.06 dBFS), tone generator, RMS/peak dBFS meter.
+  - `arbitration` — `decide(class, urgent, active)` matrix: sfx/content mix
+    now; response queues behind active response; announcement queues behind
+    active response/announcement unless urgent (then `PreemptThenPlay`).
+  - `graph` — logical patchbay: buses (`bus:interaction`, `bus:content`,
+    `bus:master`), streams (`stream:<name>`, reserved `stream:content.sink`),
+    links (BTreeSet), taps, duck rules; default links `interaction→master`,
+    `content→master`, `master→sink:local.default`, `content.sink→content`.
+  - `engine` — `AudioEngine`: graph mutations, play queueing/arbitration,
+    10 ms quantum mixer (stereo F32 48 kHz, 480 frames), per-stream/tap/
+    pre-roll/monitor/record handling, content-sink feeding, snapshots.
+  - `backend` — `Backend` trait, `SimulatedBackend`, `DeviceDirectory`,
+    `DeviceInfo` helpers (`local.default` aliases + `local.<node.name>`).
+- `crates/audio-pipewire` (`media-hub-audio-pipewire`) — PipeWire backend:
+  - dedicated session thread owns `ThreadLoopRc`/`ContextRc`/`CoreRc` +
+    streams (`media-hub-playback`, `media-hub-capture`, virtual `Audio/Sink`
+    node named by `audio.content_sink`, default `media_hub.content`);
+  - device discovery via registry globals (`Audio/Sink`, `Audio/Source`) +
+    PipeWire `metadata` `default` (`default.audio.sink/source`); discovered
+    devices are `local.<node.name>` and marked default; `local.default` always
+    present;
+  - RT callbacks call only `rt_capture_interleaved`,
+    `rt_fill_playback_interleaved`, `rt_content_interleaved` over SPSC rings
+    (no allocation/locks/I/O). `tests/rt_alloc.rs` installs a counting global
+    allocator (thread-local arm) and asserts 0 allocations on normal and
+    underrun paths. Playback fills at most 1024 frames per callback (one graph
+    quantum) so PipeWire never plays a long padded buffer;
+  - `PipeWireError` variants (`Connect`, `Stream`, `Config`, `Timeout`);
+    `PipeWireSession::start` blocks on session readiness, `shutdown`/`Drop`
+    tears down under the thread-loop lock then stops the loop.
+- `crates/hub`:
+  - `audio.rs` — `AudioService`: selects backend from `[audio] backend`
+    (`auto` tries PipeWire with a 250 ms discovery window then falls back to
+    simulated, keeping the fallback error for doctor/status; `pipewire`
+    failure falls back but doctor reports an error; `simulated` never touches
+    PipeWire). In PipeWire mode spawns the `media-hub-audio` 10 ms tick thread
+    (drain capture/content rings, render one quantum, push to playback ring
+    when it has room; resyncs if >100 ms behind). Simulated mode drives the
+    engine synchronously inside RPC calls (play renders instantly; record/
+    monitor synthesize the deterministic 440 Hz source).
+  - `audio_rpc.rs` — dispatch for `audio.*`, error mapping to stable RPC
+    codes (`not_found`/`invalid_params`/`conflict`/`backend_unavailable`),
+    trace ids + event log entries for every mutation.
+- `crates/cli`: `media-hub audio …` subcommands (all `--json`):
+  `status`, `devices`, `graph`, `link`, `unlink`, `gain` (accepts `-6dB` or
+  `-6`, `--delta`), `mute [--off]`, `duck list|add --by … --target … --db …`,
+  `duck remove`, `tap add <target> --name … [--ring 10s]`, `tap remove`,
+  `record --source … --seconds … --out …`, `play <file> [--stream …] [--class …]
+  [--urgent]`, `monitor start [--source …]`, `monitor stop`, `content status`.
+
+## Wire surface added in M1 (`mh.rpc.v1`)
+
+Method constants/schemas in `protocol::{rpc,schema}`; typed params/results in
+`protocol::audio` (re-exported by `protocol::*` and `media_hub_audio::*`).
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `audio.status` | — | `AudioStatusResult` (backend, detail, format, timeline, devices, buses, streams, links, taps, duck rules, monitor, content status, counters) |
+| `audio.devices` | — | `DevicesResult` (sources, sinks, defaults, content sink name/exported) |
+| `audio.graph` | — | `GraphSnapshot` (stable keys: backend, simulated, content_sink, content_exported, sources, sinks, buses, streams, links, taps, duck_rules) |
+| `audio.link` / `audio.unlink` | `{from, to}` | `LinkResult` / `UnlinkResult` (+trace_id); allowed edges: stream→bus, bus→bus (DAG, cycle rejected), bus→sink, source→stream |
+| `audio.gain` | `{target, db, delta?}` | `GainResult` (+trace_id); target bus or stream ref/bare name; db in -80..=24 |
+| `audio.mute` | `{target, muted?=true}` | `MuteResult` (+trace_id) |
+| `audio.duck.list` | — | `DuckListResult` (with `active`, `current_db`) |
+| `audio.duck.add` | `{when, target, db, id?, attack_ms?=150, release_ms?=400}` | `DuckAddResult` (+trace_id); db attenuation only (-80..=0) |
+| `audio.duck.remove` | `{id}` | `DuckRemoveResult` (+trace_id) |
+| `audio.tap.add` | `{target, name, ring_ms?=10000}` | `TapAddResult` (+trace_id); target source/stream/bus |
+| `audio.tap.remove` | `{name}` | `TapRemoveResult` (+trace_id) |
+| `audio.play` | `{file, stream?, class?, urgent?}` | `PlayResult` (+trace_id; blocks until finished/cancelled; default stream `sfx.<file stem>`) |
+| `audio.record` | `{source, seconds, out}` | `RecordResult` (+trace_id; mono 48 kHz PCM16 WAV; `source` may be `tap:<name>` to dump a tap ring snapshot) |
+| `audio.monitor.start` | `{source?}` | `MonitorStartResult` (+trace_id) |
+| `audio.monitor.stop` | — | `MonitorStopResult` (+trace_id; conflict if not running) |
+| `audio.content.status` | — | `ContentStatusResult` (sink name, exported, active, queued/received frames, bus gain/mute, current `duck_db`, rules) |
+
+Event kinds added: `audio.started` (recorded by `Service::new`),
+`audio.link`, `audio.unlink`, `audio.gain`, `audio.mute`, `audio.duck.add`,
+`audio.duck.remove`, `audio.tap.add`, `audio.tap.remove`, `audio.play`,
+`audio.record`, `audio.monitor.start`, `audio.monitor.stop`. Mutations carry a
+`trace_id` and are retrievable via `trace.get`/`trace.last`. Metrics gained
+`media_hub_audio_{simulated,quanta_rendered,frames_rendered,clips_played,samples_captured,content_frames_received}`.
+
+## Mixer / runtime semantics
+
+- Engine renders 480-frame (10 ms) quanta; timeline frame counts from engine
+  start with `ts_mono_ms = frame * 1000 / 48000` and `started_wall_ms`.
+- Stream classes/routing: new streams auto-link to their class bus
+  (`response`/`sfx`/`announcement` → `bus:interaction`, `content` →
+  `bus:content`); buses flow topologically to `bus:master` then to
+  `sink:local.default` (only the default sink is wired to the backend in M1).
+- Stream/bus base gain + mute use 20 ms dB-linear envelopes; duck rules use
+  their configured attack/release (defaults 150/400 ms) as sample-accurate
+  dB-linear envelopes, triggered when an unmuted stream of `when` class has
+  an active clip; multiple rules apply multiplicatively on the same target.
+- Preemption/barge-in fade: `PreemptThenPlay` (urgent announcement) starts
+  fading active response/announcement clips to zero over 50 ms (2400 frames,
+  linear amplitude) while the new clip mixes in; faded clips finish as
+  `cancelled`. Queued non-urgent announcements start automatically once no
+  response/announcement is active. Responses queue one at a time; a busy or
+  queued stream returns `conflict`.
+- Taps are non-destructive copies pushed per quantum: streams (post gain/
+  duck, mono downmix for 1-channel taps), buses (post gain/duck, stereo),
+  `source:local.default` capture (mono). Ring length `ring_ms`; `tap:name`
+  record dumps the retained ring (mono).
+- Pre-roll `AudioHistory` keeps `activation.pre_roll_ms` (default 400 ms) of
+  capture; record requests collect mono capture frames from the backend.
+- Content sink: the `Audio/Sink` node feeds `stream:content.sink` (class
+  `content`, linked to `bus:content`); engine buffers up to 2 s of stereo
+  48 kHz frames (drops oldest on overflow), tracks `frames_received`, and
+  ducks it via rules targeting `bus:content`/`stream:content.sink`.
+- Simulated backend: capture/record/monitor use the deterministic 440 Hz
+  sine (-18.06 dBFS peak); `audio play` renders synchronously in-process;
+  monitor.start feeds 100 ms (4800 frames, 10 quanta) so summaries are
+  deterministic. CI/golden tests use the simulated engine directly.
+
+## Config additions
+
+- `[audio] backend = "auto" | "pipewire" | "simulated"` (default `auto`).
+- Default `[[audio.duck_rules]]`: `duck.response-content` (response, content,
+  -12 dB, 150/400 ms) and `duck.sfx-content` (sfx, content, -6 dB, 150/400 ms),
+  matching design examples; specifying any rules replaces the defaults. Each
+  rule has optional `id`; validation requires `when` ∈ classes, `target` a
+  bus (`interaction`/`content`/`master`/`bus:…`), `db` in -80..=0, attack/
+  release ≤ 60000 ms, unique ids.
+- `system.reload` updates the in-memory config only; audio backend/duck rules
+  are initialized at serve start (edit duck rules at runtime with
+  `audio duck add/remove`, or restart to apply a new backend/rule set).
+- `config.example.toml` updated; `doctor` audio check: PipeWire active → ok;
+  configured simulated → ok; auto fallback → warn with fallback error;
+  requested `pipewire` unavailable → error. Offline doctor checks the
+  PipeWire runtime socket or configured simulated backend.
+
+## Dependencies / toolchain notes (M1)
+
+- Added crates.io `pipewire = "0.10"` (feature `v0_3_44`) and `libspa-sys =
+  "0.10"` (for channel position constants; `pipewire` itself does not
+  re-export `spa_sys`). Build needs `libpipewire-0.3` headers/pkg-config and
+  libclang for bindgen. On this host `pipewire-devel` 1.6.12 was installed
+  with `sudo dnf install pipewire-devel` (system package change; headers now
+  `/usr/include/pipewire-0.3`, `/usr/include/spa-0.2`, pkg-config
+  `libpipewire-0.3` 1.6.12); clang/libclang 23 was already present.
+- No `rubato` (self-contained resampler), no `nnnoiseless` yet (M4), no
+  separate SPSC crate (own `audio::ring`) — keeps the dependency set light.
+- Workspace members: added `crates/audio-pipewire`; `hub` now depends on
+  `media-hub-audio` + `media-hub-audio-pipewire`; `cli` dev-dep on
+  `media-hub-audio` for WAV fixtures in CLI tests.
+
+## Live check on CORSAIR VOID WIRELESS v2 (2026-12-25, PipeWire 1.6.12)
+
+Config `.tmp/m1-final/config.toml`: `[audio] backend = "pipewire"`; daemon
+`media-hub serve`; CLI `--json` calls. Generated tones under
+`scratch/audio/m1/` (python `wave` utility).
+
+- Startup: `audio.status` → backend `pipewire`, simulated false,
+  detail: content sink `media_hub.content` exported; capture →
+  `alsa_input.usb-Corsair_…mono-fallback`; playback →
+  `alsa_output.usb-Corsair_…analog-stereo`; `doctor` audio ok (loom warn),
+  overall ok. `audio devices`: 5 sources / 6 sinks including `local.default`
+  aliases and the VOID nodes marked default. `audio graph --json` keys:
+  backend, simulated, content_sink, content_exported, sources, sinks, buses,
+  streams, links, taps, duck_rules; repeated calls identical in RPC test.
+- Live tone playback: `audio play scratch/audio/m1/tone-440-2s.wav
+  --stream sfx.chime` → `outcome finished`, 96000 frames, 2000 ms,
+  elapsed 2.02 s; during play a `media-hub-playback` sink-input was attached
+  to the VOID default sink (id 192); `counters.clips_played = 1`; idle engine
+  timeline advances ~100 quanta/s (real-time).
+- 10 s mic capture: `audio tap add local.default --ring 10s --name mic.tap`
+  then `audio record --source local.default --seconds 10 --out
+  scratch/audio/m1/mic-10s.wav` → 480000 frames, 48 kHz mono PCM16 WAV,
+  960044 bytes, elapsed 10.05 s. Tap snapshot dump via `audio record
+  --source tap:mic.tap --seconds 10 --out scratch/audio/m1/mic-tap-10s.wav`
+  → identical 480000 frames. `audio monitor start` / 1.2 s / `monitor stop` →
+  121 quanta, 58080 frames (~real-time 48 kHz capture), active_quanta 0.
+  **Levels were digital silence (-120 dBFS)** because the headset RF link
+  was offline during the check: only the dongle (`1b1c:2a08`) enumerated,
+  `headsetcontrol --microphone-mute-status` reported "Device is offline or
+  not responding"; source volume 100% / unmuted, ALSA `Headset` 100% on.
+  PipeWire capture frames flowed at real-time through the VOID source node.
+  Re-run after powering on the headset (unplug charging cable, hold power
+  ~3 s; dongle LED white) to confirm non-silent mic/audible audio.
+- Live content sink + duck demo: `audio tap add bus:content --ring 20s
+  --name content.tap`; `pw-play --target=media_hub.content
+  scratch/audio/m1/content-220-15s.wav` (stereo 220 Hz, amp 0.25);
+  `audio content status` → exported true, frames_received rising,
+  queued_frames > 0, duck_db 0. During `audio play
+  scratch/audio/m1/response-660-2s.wav --stream tts.response --class
+  response`: duck_db -12.0, rule `duck.response-content` active/current_db
+  -12.0 (~9 ms after 150 ms attack: start 0.9 s into response); ~0.2 s after
+  response finished (2.03 s elapsed, outcome finished) duck_db -4.5 (release
+  ramp); after another 0.4 s duck_db 0.0. Dumped the content tap to
+  `scratch/audio/m1/content-tap-duck.wav` (220320 frames, peak -12.04 dBFS):
+  50 ms-window analysis: pre -15.07 dBFS RMS, ducked -27.06 dBFS RMS,
+  delta -11.99 dB, post -15.05 dBFS; attack ramp visible 1.6→1.8 s, release
+  3.6→4.0 s, silence after 4.3 s (pw-play stopped).
+- Shutdown (`system shutdown`): socket removed, daemon exits, PipeWire
+  content sink node disappears (0 `media_hub.content` sinks left), event log
+  contains `audio.started`, `audio.play`, `audio.tap.add`, `audio.record`,
+  `audio.monitor.start/stop`, `audio.tap.add`, `audio.play`, `audio.record`,
+  `system.shutdown`, `system.stopping`.
+- Fallback check (`.tmp/m1-fallback`): `backend = "pipewire"` with invalid
+  `default_sink = "local.no_such_sink"` → daemon serves simulated fallback
+  with detail; `doctor` reports `[error] audio: PipeWire requested but
+  unavailable: …`; overall problems found.
+
+## Known limitations / notes (M1)
+
+- Only the default (or config-selected) capture and playback nodes are
+  opened; multi-device/per-surface streams are not wired yet (M3/M6 surfaces).
+- `audio.record` always writes mono 48 kHz PCM16; walls/output paths are
+  passed through as given (relative to daemon cwd). `tap:` recording dumps
+  the retained ring snapshot rather than capturing new live audio.
+- `audio.play` blocks the RPC call until the clip finishes or is cancelled;
+  long announcements queued behind responses wait in the engine (60 s extra
+  wait cap in PipeWire mode).
+- Playback ring capacity is 8 quanta (80 ms) with 1024-frame PipeWire
+  chunks; latency tuning (smaller ring/prefill) is left for M3 live feel.
+- The pre-roll history is maintained (400 ms default) but not yet exposed as
+  an RPC dump (M3 utterance capture uses it).
+- `audio.backend = "simulated"` in tests/CI keeps everything deterministic
+  and device-free (`scripts/ci.sh` passes offline).

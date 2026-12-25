@@ -1,6 +1,8 @@
 //! media-hub daemon foundations: configuration, paths, service state, RPC
 //! server, and diagnostics.
 
+pub mod audio;
+pub mod audio_rpc;
 pub mod config;
 pub mod doctor;
 pub mod paths;

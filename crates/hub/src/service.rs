@@ -1,5 +1,6 @@
 //! Shared daemon state: config, event store, trace/session ids, broadcast.
 
+use crate::audio::AudioService;
 use crate::config::{load_config, Config, ConfigError};
 use crate::doctor;
 use crate::paths::RuntimePaths;
@@ -37,6 +38,7 @@ pub struct Service {
     requests_total: AtomicU64,
     errors_total: AtomicU64,
     subscribers: AtomicU64,
+    audio: Arc<AudioService>,
 }
 
 impl Service {
@@ -54,7 +56,9 @@ impl Service {
         )?;
         let (events_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
-        Ok(Arc::new(Self {
+        let audio = AudioService::start(&config, started_wall);
+        let startup = audio.startup_info().clone();
+        let service = Arc::new(Self {
             started: Instant::now(),
             started_wall,
             paths,
@@ -68,7 +72,26 @@ impl Service {
             requests_total: AtomicU64::new(0),
             errors_total: AtomicU64::new(0),
             subscribers: AtomicU64::new(0),
-        }))
+            audio,
+        });
+        service.record_event(
+            KIND_AUDIO_STARTED,
+            None,
+            None,
+            json!({
+                "requested_backend": startup.requested_backend,
+                "backend": startup.backend,
+                "simulated": startup.simulated,
+                "detail": startup.detail,
+                "fallback_error": startup.fallback_error,
+            }),
+        );
+        Ok(service)
+    }
+
+    /// The shared audio plane service.
+    pub fn audio(&self) -> &Arc<AudioService> {
+        &self.audio
     }
 
     pub fn config(&self) -> Config {
@@ -238,20 +261,29 @@ impl Service {
             event_schema_version: EVENT_SCHEMA_VERSION,
             methods: method_schemas(),
             notes: vec![
-                "M0 foundations: audio, signal, models, session, and agents are compile-time stubs".to_owned(),
+                "M1: audio plane ready (PipeWire or simulated backend, logical graph, mixer, ducking, taps, monitor)".to_owned(),
+                "signal, models, session, and agents are still compile-time stubs until M2-M5".to_owned(),
                 "Event log is JSONL at <state_dir>/sessions/<YYYY-MM-DD>/hub.jsonl with a log_header first line".to_owned(),
-                "The daemon performs no GPU, microphone, or network work in M0".to_owned(),
+                "The daemon performs no GPU or network work yet".to_owned(),
             ],
         }
     }
 
     fn subsystems(&self) -> Vec<SubsystemStatus> {
+        let startup = self.audio.startup_info();
+        let audio_state = if startup.simulated
+            && startup.requested_backend == "pipewire"
+            && startup.fallback_error.is_some()
+        {
+            "unavailable"
+        } else {
+            "ready"
+        };
         vec![
             SubsystemStatus {
                 name: "audio".into(),
-                state: "stub".into(),
-                detail: "simulated backend only; PipeWire backend and audio graph arrive in M1"
-                    .into(),
+                state: audio_state.into(),
+                detail: format!("{} backend: {}", startup.backend, startup.detail),
             },
             SubsystemStatus {
                 name: "signal".into(),
@@ -304,6 +336,7 @@ impl Service {
             self.event_total(),
             &self.log_path(),
             self.subscriber_count(),
+            self.audio.startup_info(),
         )
     }
 
@@ -316,8 +349,25 @@ impl Service {
     }
 
     pub fn metrics_text(&self) -> String {
+        let audio = self
+            .audio
+            .with_engine(|engine| Ok(engine.status_result()))
+            .ok();
+        let (quanta, frames, clips, captured, content_frames, simulated) = audio
+            .as_ref()
+            .map(|status| {
+                (
+                    status.counters.quanta_rendered,
+                    status.counters.frames_rendered,
+                    status.counters.clips_played,
+                    status.counters.samples_captured,
+                    status.counters.content_frames_received,
+                    u8::from(status.simulated),
+                )
+            })
+            .unwrap_or((0, 0, 0, 0, 0, 1));
         format!(
-            "media_hub_uptime_ms {}\nmedia_hub_started_wall {}\nmedia_hub_events_total {}\nmedia_hub_events_ring {}\nmedia_hub_events_ring_capacity {}\nmedia_hub_rpc_requests_total {}\nmedia_hub_rpc_errors_total {}\nmedia_hub_event_subscribers {}\n",
+            "media_hub_uptime_ms {}\nmedia_hub_started_wall {}\nmedia_hub_events_total {}\nmedia_hub_events_ring {}\nmedia_hub_events_ring_capacity {}\nmedia_hub_rpc_requests_total {}\nmedia_hub_rpc_errors_total {}\nmedia_hub_event_subscribers {}\nmedia_hub_audio_simulated {simulated}\nmedia_hub_audio_quanta_rendered {quanta}\nmedia_hub_audio_frames_rendered {frames}\nmedia_hub_audio_clips_played {clips}\nmedia_hub_audio_samples_captured {captured}\nmedia_hub_audio_content_frames_received {content_frames}\n",
             self.started.elapsed().as_millis(),
             self.started_wall,
             self.event_total(),

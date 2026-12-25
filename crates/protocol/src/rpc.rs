@@ -223,4 +223,21 @@ pub mod methods {
     pub const TRACE_GET: &str = "trace.get";
     pub const TRACE_LAST: &str = "trace.last";
     pub const TRACE_FOLLOW: &str = "trace.follow";
+    pub const AUDIO_STATUS: &str = "audio.status";
+    pub const AUDIO_DEVICES: &str = "audio.devices";
+    pub const AUDIO_GRAPH: &str = "audio.graph";
+    pub const AUDIO_LINK: &str = "audio.link";
+    pub const AUDIO_UNLINK: &str = "audio.unlink";
+    pub const AUDIO_GAIN: &str = "audio.gain";
+    pub const AUDIO_MUTE: &str = "audio.mute";
+    pub const AUDIO_DUCK_LIST: &str = "audio.duck.list";
+    pub const AUDIO_DUCK_ADD: &str = "audio.duck.add";
+    pub const AUDIO_DUCK_REMOVE: &str = "audio.duck.remove";
+    pub const AUDIO_TAP_ADD: &str = "audio.tap.add";
+    pub const AUDIO_TAP_REMOVE: &str = "audio.tap.remove";
+    pub const AUDIO_RECORD: &str = "audio.record";
+    pub const AUDIO_PLAY: &str = "audio.play";
+    pub const AUDIO_MONITOR_START: &str = "audio.monitor.start";
+    pub const AUDIO_MONITOR_STOP: &str = "audio.monitor.stop";
+    pub const AUDIO_CONTENT_STATUS: &str = "audio.content.status";
 }

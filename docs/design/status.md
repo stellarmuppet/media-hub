@@ -64,9 +64,13 @@ Locked / decided for v0:
     stub crates; CI script; notes in `docs/implementation-notes.md`). Rust
     toolchain is workspace-local: `programs/rust` + wrappers in
     `programs/bin` (`cargo`, `rustc`, `rustfmt`, `cargo-clippy`, …).
-  - `sw-fr2.2` M1 Audio plane (ready now)
-  - `sw-fr2.3` M2 Model plane + live bridge (ready now; parallel with M1)
-  - `sw-fr2.4` M3 Turn loop v0 (after M1, M2)
+  - `sw-fr2.2` M1 Audio plane — **closed 2026-12-25** (`audio` DSP/graph/
+    engine + `audio-pipewire` backend + `audio.*` RPC/CLI, golden envelope/
+    duck/mixer tests, RT zero-alloc test; live PipeWire check recorded in
+    `docs/implementation-notes.md` — headset RF link was offline for the mic
+    level check; re-run when headset is on).
+  - `sw-fr2.3` M2 Model plane + live bridge (ready now)
+  - `sw-fr2.4` M3 Turn loop v0 (after M2; M1 done)
   - `sw-fr2.5` M4 Decisions + always-on (after M3)
   - `sw-fr2.6` M5 Agents + content routing (after M3)
   - `sw-fr2.7` M6 Surfaces + portability + quality models (after M4, M5)
@@ -86,7 +90,10 @@ Locked / decided for v0:
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
 
-**Tooling/assets:** `.venv` has `huggingface_hub` 2.8.0 (`hf`), `hrx-loom` 0.3.0
+**Tooling/assets:** system `pipewire-devel` 1.6.12 installed 2026-12-25 for
+the M1 PipeWire backend (headers/pkg-config for bindgen); audio test tones/
+captures under `scratch/audio/m1/`; m1 live configs under `.tmp/m1-*`.
+`.venv` has `huggingface_hub` 2.8.0 (`hf`), `hrx-loom` 0.3.0
 (`loom-serve`, `loom-fetch`). `tools/prefetch-models.sh` (tiers core/bench/
 utility/heavy/chat). The user manages downloads; partial `Qwen/Qwen3-ASR-1.7B`
 snapshot in `~/.cache/huggingface` may exist; don't disturb in-flight
@@ -108,20 +115,23 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-1. M1 (`sw-fr2.2`) and M2 (`sw-fr2.3`) are ready and can be sharded to
-   parallel agents: M1 audio plane (PipeWire, mixer/envelopes, virtual sink,
-   taps, `audio.*` CLI); M2 model plane (Loom HTTP clients, role registry,
-   fixtures, `models.*` CLI). Read `docs/implementation-notes.md` and design
-   §2.3/§2.4/§5 first; add crate deps to `hub` as they become used.
-2. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
+1. M1 (`sw-fr2.2`) landed/closed. M2 (`sw-fr2.3`) is ready — assign/claim
+   next (Loom HTTP clients, role registry, fake server, fixtures, `models.*`
+   CLI). After M2, M3 (`sw-fr2.4`) unblocks (PTT turn loop using the audio
+   plane's engine streams/taps/pre-roll).
+2. Re-run the VOID headset live check with the headset powered on (unplug
+   charging cable, hold power ~3 s, dongle LED white) to confirm audible
+   tone and non-silent 10 s mic capture (M1 check got -120 dBFS digital
+   silence because the RF link was offline; capture frames flowed).
+3. Monitor `sw-gra` wave 1 via beads; when `sw-gra.5` closes, `sw-gra.6`–`.10`
    become ready — assign to tandem agents (one repo per port, guide-mandated).
-3. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting
+4. Advance `sw-4fe` (archive/provenance workflow) aligned with the porting
    agent's checkpoint intake.
-4. Before any Loom upgrade/fork serving change: refresh
+5. Before any Loom upgrade/fork serving change: refresh
    `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
    #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
    blocked); engine A stays `loom-serve` HTTP for v0.
-5. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
+6. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
    "muppet", TTS candidate) — file beads/agents following the
    model-implementation guide when reached.
 
@@ -132,20 +142,26 @@ cd /home/stella/media-hub-ws
 programs/br/bin/br show sw-dt8        # design bead + comments (closed)
 programs/br/bin/br show sw-fr2        # v0 implementation epic + milestones
 programs/br/bin/br show sw-gra        # ASR ladder epic + children
-programs/br/bin/br ready              # currently sw-fr2.2 (M1), sw-fr2.3 (M2), sw-4fe
+programs/br/bin/br ready              # currently sw-fr2.3 (M2), sw-4fe
 
-# M0 workspace: toolchain is workspace-local (programs/bin wrappers)
+# workspace: toolchain is workspace-local (programs/bin wrappers)
 cd sources/media-hub
 export PATH=/home/stella/media-hub-ws/programs/bin:$PATH
-./scripts/ci.sh                       # fmt + clippy -D warnings + tests (offline)
-# live smoke:
+./scripts/ci.sh                       # fmt + clippy -D warnings + tests (offline; simulated audio)
+# live audio smoke (PipeWire; config with [audio] backend = "pipewire" or "auto"):
 CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub cargo build
-/home/stella/media-hub-ws/build/media-hub/debug/media-hub serve
-# (another shell) media-hub rpc system.status | system doctor | system shutdown
+/home/stella/media-hub-ws/build/media-hub/debug/media-hub --config config.toml serve
+# (another shell) media-hub --config config.toml audio status --json
+#   audio graph --json | audio devices | audio play tone.wav --stream sfx.chime
+#   audio record --source local.default --seconds 10 --out take.wav
+#   audio duck list | audio content status | audio monitor start / stop
+#   system doctor | system shutdown
 ```
 
-See `docs/implementation-notes.md` for crate layout, wire details, CLI/exit
-codes, toolchain setup and M0 deviations. Post-compaction state (2026-12-25):
-M0 (`sw-fr2.1`) closed @ media-hub `b2d4bc3`; root beads committed @
-`0390485`; porting agent on `sw-gra.2`; root `docs/setup.md`/`workspace.toml`
-dirty from the porting agent (`checkpoints/` untracked) — left untouched.
+See `docs/implementation-notes.md` for crate layout, wire details (§M0 and
+§M1 audio plane), CLI/exit codes, toolchain setup, live check results and
+deviations. Post-compaction state (2026-12-25): M0 (`sw-fr2.1`) closed @
+media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed (audio plane, see `git log`);
+root beads pushed after M1; porting agent on `sw-gra.2`; root
+`docs/setup.md`/`workspace.toml` dirty from the porting agent (`checkpoints/`
+untracked) — left untouched.
