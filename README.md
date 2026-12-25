@@ -29,3 +29,4 @@ archiving, and beads workflow.
 ## Guides
 
 - [Model-implementation guide](docs/guides/model-implementation-guide.md) — required process for agents porting audio/speech models (v0: Qwen3-ASR-1.7B on W7900)
+- [Goal prompt: port Qwen3-ASR-1.7B to Loom](docs/goals/qwen3-asr-1.7b-port.md) — first ASR ladder port (beads `sw-gra.1`–`sw-gra.5`)
