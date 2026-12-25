@@ -8,6 +8,8 @@
 //! never needs a lock or I/O.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use media_hub_protocol::audio::{
     AudioCounters, AudioStatusResult, ContentStatusResult, DevicesResult, DuckAddParams,
@@ -35,6 +37,13 @@ pub const PREEMPT_FADE_FRAMES: u32 = 2_400;
 pub const MONITOR_ACTIVE_THRESHOLD_DB: f32 = -45.0;
 /// Upper bound on pending content-sink audio (2 s stereo @ 48 kHz).
 pub const CONTENT_BUFFER_MAX_FRAMES: usize = 96_000;
+/// Prebuffer required before the content sink stream starts rendering
+/// (8 engine quanta = 80 ms). Live PipeWire probes showed a virtual
+/// `Audio/Sink` stream delivering ~2048-frame (42.7 ms) bursts while the
+/// engine renders 10 ms quanta (and may top up 2 quanta per tick after
+/// playback drains); without a ~80 ms cushion the content stream would
+/// zero-pad periodic gaps (audible chopping/static).
+pub const CONTENT_PREBUFFER_FRAMES: usize = 8 * Q;
 
 /// Configuration a duck rule starts with (from config.toml or RPC).
 #[derive(Debug, Clone, PartialEq)]
@@ -276,8 +285,10 @@ pub struct AudioEngine {
     tap_channels: BTreeMap<String, u16>,
 
     content_buffer: VecDeque<f32>,
+    content_stream_active: bool,
     content_frames_received: u64,
     content_dropped_frames: u64,
+    playback_underruns: Arc<AtomicU64>,
 
     monitor: MonitorState,
     pre_roll: AudioHistory,
@@ -365,8 +376,10 @@ impl AudioEngine {
             taps: BTreeMap::new(),
             tap_channels: BTreeMap::new(),
             content_buffer: VecDeque::new(),
+            content_stream_active: false,
             content_frames_received: 0,
             content_dropped_frames: 0,
+            playback_underruns: Arc::new(AtomicU64::new(0)),
             monitor: MonitorState::new(),
             pre_roll: AudioHistory::new(1, pre_roll_frames.max(1)),
             capture_meter_rms_db: SILENCE_DB,
@@ -380,6 +393,7 @@ impl AudioEngine {
                 clips_played: 0,
                 samples_captured: 0,
                 content_frames_received: 0,
+                playback_underruns: 0,
             },
         };
         engine.rebuild_routing();
@@ -405,6 +419,11 @@ impl AudioEngine {
 
     pub fn pre_roll_frames(&self) -> usize {
         self.pre_roll_frames
+    }
+
+    /// Attach the PipeWire playback underrun counter (shown in status/metrics).
+    pub fn set_playback_underruns(&mut self, counter: Arc<AtomicU64>) {
+        self.playback_underruns = counter;
     }
 
     // ----- resolution helpers -------------------------------------------------
@@ -1163,32 +1182,45 @@ impl AudioEngine {
         let q = Q;
 
         // Inject pending content-sink audio as the reserved content stream
-        // for this quantum (synthetic clip_id 0).
-        if self.content_buffer.len() >= 2 {
-            let available_frames = self.content_buffer.len() / 2;
-            let frames = available_frames.min(q);
-            let samples_len = frames * 2;
-            let mut samples = Vec::with_capacity(QUANTUM_SAMPLES);
-            for _ in 0..samples_len {
-                if let Some(v) = self.content_buffer.pop_front() {
-                    samples.push(v);
+        // for this quantum (synthetic clip_id 0). Wait for a small prebuffer
+        // (4 quanta = 40 ms) before activating, then keep streaming until the
+        // buffer drains, so PipeWire's 1024-frame chunks never cause periodic
+        // zero-padded gaps.
+        let buffered_frames = self.content_buffer.len() / 2;
+        if !self.content_stream_active && buffered_frames >= CONTENT_PREBUFFER_FRAMES {
+            self.content_stream_active = true;
+        }
+        if self.content_stream_active {
+            if buffered_frames == 0 {
+                self.content_stream_active = false;
+            } else {
+                let frames = buffered_frames.min(q);
+                let samples_len = frames * 2;
+                let mut samples = Vec::with_capacity(QUANTUM_SAMPLES);
+                for _ in 0..samples_len {
+                    if let Some(v) = self.content_buffer.pop_front() {
+                        samples.push(v);
+                    }
                 }
+                if samples.len() < QUANTUM_SAMPLES {
+                    samples.resize(QUANTUM_SAMPLES, 0.0);
+                }
+                if self.content_buffer.len() < 2 {
+                    self.content_stream_active = false;
+                }
+                self.active.insert(
+                    CONTENT_SINK_STREAM.to_owned(),
+                    ActiveClip {
+                        clip_id: 0,
+                        class: StreamClass::Content,
+                        samples,
+                        total_frames: q as u64,
+                        pos: 0,
+                        fade: None,
+                        cancel_after_fade: false,
+                    },
+                );
             }
-            if samples.len() < QUANTUM_SAMPLES {
-                samples.resize(QUANTUM_SAMPLES, 0.0);
-            }
-            self.active.insert(
-                CONTENT_SINK_STREAM.to_owned(),
-                ActiveClip {
-                    clip_id: 0,
-                    class: StreamClass::Content,
-                    samples,
-                    total_frames: q as u64,
-                    pos: 0,
-                    fade: None,
-                    cancel_after_fade: false,
-                },
-            );
         }
 
         let AudioEngine {
@@ -1218,8 +1250,10 @@ impl AudioEngine {
             taps,
             tap_channels: _,
             content_buffer: _,
+            content_stream_active: _,
             content_frames_received: _,
             content_dropped_frames: _,
+            playback_underruns: _,
             monitor: _,
             pre_roll: _,
             capture_meter_rms_db: _,
@@ -1598,7 +1632,10 @@ impl AudioEngine {
             duck_rules: snapshot.duck_rules,
             monitor: self.monitor.status(),
             content: self.content_status(),
-            counters: self.counters.clone(),
+            counters: AudioCounters {
+                playback_underruns: self.playback_underruns.load(Ordering::Relaxed),
+                ..self.counters.clone()
+            },
         }
     }
 

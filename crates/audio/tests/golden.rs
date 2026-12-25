@@ -614,16 +614,22 @@ fn tap_pre_roll_monitor_and_record_requests() {
 #[test]
 fn content_sink_frames_render_on_content_bus_and_report_status() {
     let mut engine = engine_with_duck(vec![]);
-    let content = const_stereo(0.25, 960); // 2 quanta
-    assert_eq!(engine.push_content_frames(&content), 960);
+    // Prebuffer threshold is 8 quanta (3840 frames): below it nothing renders.
+    assert_eq!(engine.push_content_frames(&const_stereo(0.25, 1920)), 1920);
+    let out = render(&mut engine, 4);
+    assert!(out.iter().all(|&s| s == 0.0), "should wait for prebuffer");
+    assert_eq!(engine.content_status().queued_frames, 1920);
+
+    // Push to 9 quanta total (4320 frames): active and rendered in full.
+    assert_eq!(engine.push_content_frames(&const_stereo(0.25, 2400)), 2400);
     let status = engine.content_status();
     assert!(status.active);
-    assert_eq!(status.frames_received, 960);
-    assert_eq!(status.queued_frames, 960);
+    assert_eq!(status.frames_received, 4320);
+    assert_eq!(status.queued_frames, 4320);
     assert_eq!(status.bus, "bus:content");
     assert_eq!(status.stream, "stream:content.sink");
 
-    let out = render(&mut engine, 2);
+    let out = render(&mut engine, 9);
     for frame in out.as_chunks::<2>().0 {
         assert!((frame[0] - 0.25).abs() < 1e-6, "{}", frame[0]);
         assert!((frame[1] - 0.25).abs() < 1e-6, "{}", frame[1]);
@@ -631,7 +637,7 @@ fn content_sink_frames_render_on_content_bus_and_report_status() {
     let status = engine.content_status();
     assert!(!status.active);
     assert_eq!(status.queued_frames, 0);
-    assert_eq!(status.frames_received, 960);
+    assert_eq!(status.frames_received, 4320);
 
     // The content sink stream is reserved for the hub.
     let err = engine
@@ -640,5 +646,41 @@ fn content_sink_frames_render_on_content_bus_and_report_status() {
     assert!(
         matches!(err, media_hub_audio::AudioError::InvalidParams(_)),
         "{err}"
+    );
+}
+
+#[test]
+fn content_sink_prebuffer_absorbs_pipewire_chunk_mismatch() {
+    // Simulate the live PipeWire pattern: ~2048-frame content bursts every
+    // ~42.7 ms against 10 ms engine quanta. After the 80 ms prebuffer starts,
+    // the mixed output must be a continuous 0.5 with no zero-padded gaps.
+    let mut engine = engine_with_duck(vec![]);
+    let mut out_all = Vec::new();
+    let mut pushed_frames = 0usize;
+    for tick in 0..160 {
+        if tick % 4 == 0 {
+            engine.push_content_frames(&const_stereo(0.5, 2048));
+            pushed_frames += 2048;
+        }
+        out_all.extend_from_slice(&render(&mut engine, 1));
+    }
+    let first_nonzero = out_all
+        .iter()
+        .position(|&s| s != 0.0)
+        .expect("content should start after prebuffer");
+    // 3840-frame prebuffer fills on the second 2048-frame burst (tick 4).
+    assert_eq!(first_nonzero, 4 * QUANTUM_SAMPLES);
+    for (i, &s) in out_all[first_nonzero..].iter().enumerate() {
+        assert!(
+            (s - 0.5).abs() < 1e-6,
+            "gap/glitch at sample {i} after activation: {s}"
+        );
+    }
+    let rendered_content_frames = (out_all.len() - first_nonzero) / 2;
+    let status = engine.content_status();
+    assert_eq!(status.frames_received as usize, pushed_frames);
+    assert_eq!(
+        status.queued_frames as usize,
+        pushed_frames - rendered_content_frames
     );
 }

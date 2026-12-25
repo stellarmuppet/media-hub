@@ -79,7 +79,10 @@ impl PipeWireEndpoints {
         // 1 s capture, 8 quanta playback (80 ms), 1 s content (stereo).
         Self {
             capture: Arc::new(SpscRing::new(CANONICAL_SAMPLE_RATE as usize)),
-            playback: Arc::new(SpscRing::new(CONTROL_QUANTUM_FRAMES * 2 * 8)),
+            // 16 engine quanta = 800 ms? No: 16 * 480 frames = 7680 frames =
+            // 160 ms of stereo playback buffering (covers PipeWire 1024-frame
+            // chunks plus the hub's 4-quantum prefill target with headroom).
+            playback: Arc::new(SpscRing::new(CONTROL_QUANTUM_FRAMES * 2 * 16)),
             content: Arc::new(SpscRing::new(CANONICAL_SAMPLE_RATE as usize * 2)),
         }
     }
@@ -101,6 +104,8 @@ pub struct PipeWireInfo {
     pub playback_target: Option<String>,
     pub content_sink_exported: bool,
     pub detail: String,
+    /// Live count of playback frames silence-filled on ring underrun.
+    pub playback_underruns: Arc<AtomicU64>,
 }
 
 /// Handle to a running PipeWire session thread. Dropping it shuts the session
@@ -648,6 +653,7 @@ fn run_session(
     let thread_loop = unsafe { pw::thread_loop::ThreadLoopRc::new(Some("media-hub"), None) }
         .map_err(|e| to_pipewire_err(e, "create thread loop"))?;
     thread_loop.start();
+    let play_underruns = Arc::new(AtomicU64::new(0));
     let walk = (|| -> Result<SessionObjects, PipeWireError> {
         let _guard = thread_loop.lock();
         let context = pw::context::ContextRc::new(&thread_loop, None)
@@ -670,7 +676,6 @@ fn run_session(
         }
         let playback = pw::stream::StreamRc::new(core.clone(), "media-hub-playback", play_props)
             .map_err(|e| to_pipewire_err(e, "create playback stream"))?;
-        let play_underruns = Arc::new(AtomicU64::new(0));
         let play_blocks = Arc::new(AtomicU64::new(0));
         let listener = playback
             .add_local_listener_with_user_data(PlaybackData {
@@ -929,6 +934,7 @@ fn run_session(
         playback_target: playback_name,
         content_sink_exported: true,
         detail,
+        playback_underruns: play_underruns.clone(),
     };
     Ok((info, objects))
 }

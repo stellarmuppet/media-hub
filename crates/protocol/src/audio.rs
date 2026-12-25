@@ -225,6 +225,10 @@ pub struct AudioCounters {
     pub clips_played: u64,
     pub samples_captured: u64,
     pub content_frames_received: u64,
+    /// Frames PipeWire playback had to silence-fill because the playback
+    /// ring underran (simulated backend stays 0).
+    #[serde(default)]
+    pub playback_underruns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

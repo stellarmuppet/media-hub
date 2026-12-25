@@ -235,7 +235,17 @@ Event kinds added: `audio.started` (recorded by `Service::new`),
 - Content sink: the `Audio/Sink` node feeds `stream:content.sink` (class
   `content`, linked to `bus:content`); engine buffers up to 2 s of stereo
   48 kHz frames (drops oldest on overflow), tracks `frames_received`, and
-  ducks it via rules targeting `bus:content`/`stream:content.sink`.
+  ducks it via rules targeting `bus:content`/`stream:content.sink`. The
+  stream only starts rendering once 8 engine quanta (80 ms, `CONTENT_PREBUFFER_FRAMES
+  = 3840`) are buffered, then streams until the buffer drains: live PipeWire
+  delivered the virtual sink in ~2048-frame (42.7 ms) bursts against 10 ms
+  engine quanta, and a smaller cushion produced periodic zero-padded gaps.
+- Playback buffering: the PipeWire playback ring holds 16 quanta (160 ms
+  stereo); the hub engine tick tops the ring up to 4 quanta (40 ms,
+  `PLAYBACK_TARGET_SAMPLES`) with at most 8 quanta rendered per 10 ms tick,
+  so 1024-frame (21.3 ms) PipeWire callbacks never starve against 10 ms
+  engine ticks. Frames silence-filled on underrun are exposed as
+  `counters.playback_underruns` in `audio.status` (0 in simulated mode).
 - Simulated backend: capture/record/monitor use the deterministic 440 Hz
   sine (-18.06 dBFS peak); `audio play` renders synchronously in-process;
   monitor.start feeds 100 ms (4800 frames, 10 quanta) so summaries are
@@ -340,8 +350,8 @@ Config `.tmp/m1-final/config.toml`: `[audio] backend = "pipewire"`; daemon
 - `audio.play` blocks the RPC call until the clip finishes or is cancelled;
   long announcements queued behind responses wait in the engine (60 s extra
   wait cap in PipeWire mode).
-- Playback ring capacity is 8 quanta (80 ms) with 1024-frame PipeWire
-  chunks; latency tuning (smaller ring/prefill) is left for M3 live feel.
+- Playback ring/prefill (16 quanta capacity, 4-quanta target) adds ~40 ms
+  playback latency; latency tuning is left for M3 live feel.
 - The pre-roll history is maintained (400 ms default) but not yet exposed as
   an RPC dump (M3 utterance capture uses it).
 - `audio.backend = "simulated"` in tests/CI keeps everything deterministic
@@ -374,3 +384,37 @@ unmuted; dongle RF link up), the M1 live check was repeated
   pre → -27.1 dBFS ducked → -15.1 dBFS post (~-12 dB).
 - Shutdown clean: daemon stopped, socket removed, 0 `media_hub.content`
   sinks left; empty `serve.err`.
+
+### Follow-up fix: clipping/static/chopping during ducking (2026-12-25)
+
+Listening to the duck demo surfaced static/chopping. Diagnosis and fixes:
+
+- **Content-sink gaps (main cause).** The content-bus tap WAV showed periodic
+  zero runs (up to 672 samples = 14 ms) and abrupt waveform cuts (max
+  adjacent sample jump 8147) while content was playing. Polling
+  `content.status` showed the virtual sink delivered ~2048-frame (42.7 ms)
+  bursts while the engine rendered 10 ms quanta; the 4-quanta (40 ms)
+  prebuffer was too small, so the content stream periodically underflowed
+  and zero-padded quanta. Fix: prebuffer is now 8 quanta (80 ms,
+  `CONTENT_PREBUFFER_FRAMES = 3840`) with hysteresis (wait for prebuffer,
+  then stream until drained). Content start latency is ~80 ms; response/TTS
+  streams are unaffected.
+- **Playback ring starvation risk.** The playback ring was 8 quanta (80 ms)
+  filled one quantum per 10 ms tick; against 1024-frame PipeWire callbacks
+  it could underrun. Fix: ring capacity 16 quanta (160 ms), hub tick tops it
+  up to a 4-quanta (40 ms) target (≤8 quanta per tick), and the RT underrun
+  counter is now exposed as `counters.playback_underruns` in
+  `audio.status`/metrics.
+- **Golden coverage.** Added `content_sink_prebuffer_absorbs_pipewire_chunk_mismatch`
+  (2048-frame bursts vs 10 ms quanta: continuous output, no gaps) and updated
+  the content-sink test for the 8-quanta prebuffer.
+- **Live re-verification (headset on, `.tmp/m1-fix2`/`.tmp/m1-fix3`).**
+  Content + 2 s response duck demo:
+  `counters.playback_underruns = 0`; `content.status` queued_frames stayed
+  864–1824 during playback (duck_db 0 → -12 → 0); content-bus tap WAV
+  (`scratch/audio/m1/content-tap-fix2.wav`): longest zero run inside active
+  audio = 1 sample (0.02 ms), max adjacent sample jump = 236 (sine slope
+  ~236), steady levels -15.1 dBFS pre → -27.1 dBFS ducked → -15.1 dBFS post;
+  response-bus tap (`response-tap-fix3.wav`): 2.000 s, longest zero run = 1
+  sample, max adjacent jump = 425 (sine slope ~425). User listening check:
+  "sounded clean".

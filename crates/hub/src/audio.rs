@@ -502,6 +502,8 @@ fn try_start_pipewire(
             return Err(err.to_string());
         }
     };
+    let mut engine = engine;
+    engine.set_playback_underruns(info.playback_underruns.clone());
     let engine = Arc::new(Mutex::new(engine));
     let stop = Arc::new(AtomicBool::new(false));
     let thread_engine = engine.clone();
@@ -540,6 +542,11 @@ fn engine_tick_loop(
     let mut content_scratch = Vec::with_capacity(4096);
     let mut out = [0.0_f32; QUANTUM_SAMPLES];
     let quantum = Duration::from_millis(10);
+    // Keep ~4 engine quanta (40 ms) buffered in the playback ring so PipeWire's
+    // 1024-frame (21.3 ms) graph-quantum callbacks never underrun when aligned
+    // against our 10 ms ticks. Cap top-ups per tick to keep the tick bounded.
+    let target_samples = QUANTUM_SAMPLES * 4;
+    let max_topup_quanta = 8usize;
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         {
@@ -548,12 +555,17 @@ fn engine_tick_loop(
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.drain_capture_ring(&endpoints.capture, &mut capture_scratch);
             guard.drain_content_ring(&endpoints.content, &mut content_scratch);
-            if endpoints.playback.available() >= QUANTUM_SAMPLES {
+            let mut budget = max_topup_quanta;
+            while budget > 0
+                && endpoints.playback.len() < target_samples
+                && endpoints.playback.available() >= QUANTUM_SAMPLES
+            {
                 guard.render_quantum_into(&mut out);
                 let pushed = endpoints.playback.push_slice(&out);
                 if pushed != QUANTUM_SAMPLES {
                     tracing::warn!(pushed, "short playback ring push");
                 }
+                budget -= 1;
             }
         }
         next += quantum;
