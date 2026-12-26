@@ -5,11 +5,13 @@ Agent media hub for managing audio, ASR, and TTS streams, built on top of
 fork).
 
 Status: v0 design accepted (2026-12-25); implementation milestones are beads
-under epic `sw-fr2` (M0–M6). **M0 Foundations landed**: Rust workspace,
-protocol types, Unix-socket JSON-RPC daemon/CLI, config, event log, doctor
-(audio/signal/models/session/agents subsystems are stubs). The repository is
-intentionally light on dependencies (`tokio`, `serde`, `toml`, `clap`,
-`tracing`, `thiserror`; no HTTP/audio crates yet).
+under epic `sw-fr2` (M0–M6). **M0 Foundations + M1 Audio plane landed**:
+Rust workspace, protocol types, Unix-socket JSON-RPC daemon/CLI, config,
+event log, doctor, PipeWire/simulated audio plane. **M2 Model plane in
+progress**: Loom HTTP clients, role registry, `models.*` RPC, and the voice
+POC spike (`media-hub talk`) are available. The repository stays light on
+dependencies (`tokio`, `serde`, `toml`, `clap`, `tracing`, `thiserror`,
+`pipewire`; the Loom HTTP client is implemented in-tree).
 
 ## Quick start (M0)
 
@@ -44,9 +46,30 @@ media-hub audio duck list
 media-hub audio content status
 ```
 
-See [docs/implementation-notes.md](docs/implementation-notes.md) for layout,
-wire details, dependency justifications, toolchain setup and CLI reference,
-and [config.example.toml](config.example.toml) for the config shape.
+M2 model plane + voice POC spike (2026-12-26):
+
+```sh
+# terminal 1: Granite ASR + Qwen3-TTS on GPU 1 (wrapped in tools/gpu-lock)
+sources/media-hub/scripts/poc-voice-servers.sh
+# terminal 2: audio plane + RPC daemon (PipeWire or simulated)
+CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub cargo build
+/home/stella/media-hub-ws/build/media-hub/debug/media-hub --config examples/poc-voice.toml serve
+# terminal 3: check roles / debug CLIs / push-to-talk TUI
+BIN=/home/stella/media-hub-ws/build/media-hub/debug/media-hub
+$BIN --config examples/poc-voice.toml models status
+$BIN --config examples/poc-voice.toml asr listen --file take.wav
+$BIN --config examples/poc-voice.toml tts say "Nice try." --out reply.wav
+$BIN --config examples/poc-voice.toml talk              # Space/Enter PTT, Esc cancel, q quit
+$BIN --config examples/poc-voice.toml --json talk --once-text "Say something dry."
+```
+
+The POC uses an OpenRouter model through an OpenCode session
+(`[models.roles.chat]` options in `examples/poc-voice.toml`), Granite speech as
+live ASR, and Qwen3-TTS 1.7B CustomVoice (`ryan` / "Dry and sarcastic." /
+seed 0). It is a stopgap before wake-word/hot-mic (M4); see
+[docs/implementation-notes.md](docs/implementation-notes.md) for layout, wire
+details, dependency justifications, toolchain setup, CLI reference, and POC
+metrics, and [config.example.toml](config.example.toml) for the config shape.
 
 ## Workspace
 

@@ -968,6 +968,103 @@ impl AudioEngine {
         })
     }
 
+    /// Append stereo frames to an already-active clip on `stream`, or start a
+    /// new clip when the stream is idle. Used for streamed response audio.
+    pub fn append_or_play_samples(
+        &mut self,
+        stream: &str,
+        class: Option<StreamClass>,
+        samples: Vec<f32>,
+        urgent: bool,
+    ) -> Result<(PlayRequest, bool), AudioError> {
+        if samples.is_empty() || samples.len() % 2 != 0 {
+            return Err(AudioError::invalid(
+                "clip must be non-empty stereo interleaved F32 frames",
+            ));
+        }
+        let bare = stream
+            .trim()
+            .strip_prefix("stream:")
+            .unwrap_or(stream.trim());
+        if bare.is_empty()
+            || bare.contains(':')
+            || bare.chars().any(|c| c.is_whitespace() || c == '/')
+        {
+            return Err(AudioError::invalid(format!(
+                "invalid stream name '{stream}' (use e.g. sfx.chime or tts.response)"
+            )));
+        }
+        let stream_ref = format!("stream:{bare}");
+        let frames = (samples.len() / 2) as u64;
+        if let Some(clip) = self.active.get_mut(&stream_ref) {
+            if clip.clip_id == 0 {
+                return Err(AudioError::invalid(
+                    "cannot append to the content sink stream",
+                ));
+            }
+            if let Some(requested) = class {
+                let existing = self.graph.streams.get(&stream_ref).map(|n| n.class);
+                if existing.is_some_and(|existing| existing != requested) {
+                    return Err(AudioError::invalid(format!(
+                        "stream {stream_ref} has a different class"
+                    )));
+                }
+            }
+            clip.samples.extend_from_slice(&samples);
+            clip.total_frames += frames;
+            return Ok((
+                PlayRequest {
+                    clip_id: clip.clip_id,
+                    stream: stream_ref,
+                    frames,
+                    duration_ms: frames * 1000 / CANONICAL_SAMPLE_RATE as u64,
+                    queued: false,
+                },
+                true,
+            ));
+        }
+        let request = self.play_samples(bare, class, samples, urgent)?;
+        Ok((request, false))
+    }
+
+    /// Cancel the active blocking clip(s) for `stream` (or all blocking clips
+    /// when `None`) and drop queued clips for the same stream. Returns the
+    /// number of clips cancelled (active + queued).
+    pub fn cancel_stream(&mut self, stream: Option<&str>) -> u32 {
+        let target = stream.map(|raw| {
+            let bare = raw.trim().strip_prefix("stream:").unwrap_or(raw.trim());
+            format!("stream:{bare}")
+        });
+        let mut cancelled = 0u32;
+        for (stream_ref, clip) in self.active.iter_mut() {
+            if clip.clip_id == 0 || !clip.class.blocks_announcements() {
+                continue;
+            }
+            let matches = target.as_deref().is_none_or(|target| target == stream_ref);
+            if matches {
+                if clip.fade.is_none() {
+                    clip.fade = Some(LinearFade::new(PREEMPT_FADE_FRAMES));
+                }
+                clip.cancel_after_fade = true;
+                cancelled += 1;
+            }
+        }
+        let mut kept = VecDeque::with_capacity(self.queued.len());
+        while let Some(qclip) = self.queued.pop_front() {
+            let matches = target
+                .as_deref()
+                .is_none_or(|target| target == qclip.stream);
+            if matches {
+                self.clip_status.insert(qclip.id, ClipStatus::Cancelled);
+                cancelled += 1;
+            } else {
+                kept.push_back(qclip);
+            }
+        }
+        self.queued = kept;
+        cancelled
+    }
+
     fn preempt_blocking_clips(&mut self) {
         for clip in self.active.values_mut() {
             if clip.clip_id != 0 && clip.class.blocks_announcements() && clip.fade.is_none() {
@@ -1035,6 +1132,14 @@ impl AudioEngine {
             .iter()
             .position(|r| r.id == id && r.done)?;
         let req = self.record_requests.remove(pos);
+        Some(req.samples)
+    }
+
+    /// Finish an in-progress recording early and return captured samples.
+    pub fn finish_record(&mut self, id: u64) -> Option<Vec<f32>> {
+        let pos = self.record_requests.iter().position(|r| r.id == id)?;
+        let mut req = self.record_requests.remove(pos);
+        req.done = true;
         Some(req.samples)
     }
 

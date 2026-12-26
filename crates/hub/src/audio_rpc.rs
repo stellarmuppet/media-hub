@@ -329,6 +329,120 @@ fn dispatch_inner(
             );
             to_value(MonitorStopResult { trace_id, monitor })
         }
+        methods::AUDIO_PTT_START => {
+            let _parsed: PttStartParams = parse_params(params)?;
+            let id = audio.ptt_start().map_err(map_audio_err)?;
+            let trace_id = service.mint_trace_id();
+            service.record_event(
+                KIND_AUDIO_PTT_START,
+                Some(trace_id.clone()),
+                None,
+                json!({"id": id}),
+            );
+            to_value(PttStartResult { id })
+        }
+        methods::AUDIO_PTT_STOP => {
+            let parsed: PttStopParams = parse_params(params)?;
+            let outcome = audio
+                .ptt_stop(parsed.id, &parsed.out)
+                .map_err(map_audio_err)?;
+            let trace_id = service.mint_trace_id();
+            service.record_event(
+                KIND_AUDIO_PTT_STOP,
+                Some(trace_id.clone()),
+                None,
+                json!({
+                    "id": parsed.id,
+                    "out": outcome.out,
+                    "frames": outcome.frames,
+                    "seconds": outcome.seconds,
+                    "peak_db": outcome.peak_db,
+                    "rms_db": outcome.rms_db,
+                }),
+            );
+            to_value(PttStopResult {
+                trace_id,
+                id: parsed.id,
+                out: outcome.out,
+                frames: outcome.frames,
+                seconds: outcome.seconds,
+                sample_rate: outcome.sample_rate,
+                channels: outcome.channels,
+                peak_db: outcome.peak_db,
+                rms_db: outcome.rms_db,
+                bytes: outcome.bytes,
+            })
+        }
+        methods::AUDIO_PTT_CANCEL => {
+            let parsed: PttCancelParams = parse_params(params)?;
+            let cancelled = audio.ptt_cancel(parsed.id);
+            let trace_id = service.mint_trace_id();
+            service.record_event(
+                KIND_AUDIO_PTT_CANCEL,
+                Some(trace_id.clone()),
+                None,
+                json!({"id": parsed.id, "cancelled": cancelled}),
+            );
+            to_value(PttCancelResult {
+                trace_id,
+                id: parsed.id,
+                cancelled,
+            })
+        }
+        methods::AUDIO_APPEND => {
+            let parsed: AppendParams = parse_params(params)?;
+            let class = match parsed.class.as_deref() {
+                Some(text) => Some(StreamClass::parse(text).ok_or_else(|| {
+                    RpcError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "unknown stream class '{text}' (use response, sfx, content, or announcement)"
+                        ),
+                    )
+                    .with_hint("omit class to infer it from the stream name")
+                })?),
+                None => None,
+            };
+            let outcome = audio
+                .append(&parsed.file, parsed.stream.as_deref(), class)
+                .map_err(map_audio_err)?;
+            let trace_id = service.mint_trace_id();
+            service.record_event(
+                KIND_AUDIO_APPEND,
+                Some(trace_id.clone()),
+                None,
+                json!({
+                    "stream": outcome.stream,
+                    "file": outcome.file,
+                    "frames": outcome.frames,
+                    "duration_ms": outcome.duration_ms,
+                    "appended": outcome.appended,
+                }),
+            );
+            to_value(AppendResult {
+                trace_id,
+                stream: outcome.stream,
+                file: outcome.file,
+                frames: outcome.frames,
+                duration_ms: outcome.duration_ms,
+                appended: outcome.appended,
+            })
+        }
+        methods::AUDIO_CANCEL => {
+            let parsed: CancelParams = parse_params(params)?;
+            let cancelled = audio.cancel(parsed.stream.as_deref());
+            let trace_id = service.mint_trace_id();
+            service.record_event(
+                KIND_AUDIO_CANCEL,
+                Some(trace_id.clone()),
+                None,
+                json!({"stream": parsed.stream, "cancelled": cancelled}),
+            );
+            to_value(CancelResult {
+                trace_id,
+                cancelled,
+            })
+        }
         other => Err(RpcError::new(
             ErrorCode::MethodNotFound,
             format!("unknown method '{other}'"),

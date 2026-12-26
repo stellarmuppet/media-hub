@@ -166,6 +166,56 @@ pub fn method_schemas() -> Vec<MethodSchema> {
             "Return virtual content sink/bus status, queued audio, and current ducking",
             false,
         ),
+        schema(
+            methods::AUDIO_PTT_START,
+            "Start push-to-talk capture from the default source (params: optional max_seconds)",
+            true,
+        ),
+        schema(
+            methods::AUDIO_PTT_STOP,
+            "Stop push-to-talk capture, write a mono 48 kHz WAV and return stats (params: id, out)",
+            true,
+        ),
+        schema(
+            methods::AUDIO_PTT_CANCEL,
+            "Discard an in-progress push-to-talk capture (params: id)",
+            true,
+        ),
+        schema(
+            methods::AUDIO_APPEND,
+            "Append a WAV file's audio to an active response stream clip or start one (params: file, optional stream/class)",
+            true,
+        ),
+        schema(
+            methods::AUDIO_CANCEL,
+            "Cancel the active response stream clip and queued clips (params: optional stream)",
+            true,
+        ),
+        schema(
+            methods::MODELS_ROLES,
+            "Return the configured model role map (role, deployment, preset, endpoint)",
+            false,
+        ),
+        schema(
+            methods::MODELS_CATALOG,
+            "Return a Loom server's /v1/models catalog (params: optional role)",
+            false,
+        ),
+        schema(
+            methods::MODELS_HEALTH,
+            "Probe configured Loom endpoints and report role readiness",
+            false,
+        ),
+        schema(
+            methods::MODELS_VOICES_LIST,
+            "List voices registered on the TTS Loom endpoint (params: optional role)",
+            false,
+        ),
+        schema(
+            methods::MODELS_VOICES_REGISTER,
+            "Upload a reference WAV voice to the TTS Loom endpoint (params: id, file, optional role/model/filename)",
+            true,
+        ),
     ]
 }
 
@@ -185,6 +235,7 @@ mod tests {
                     || method.name.starts_with("events.")
                     || method.name.starts_with("trace.")
                     || method.name.starts_with("audio.")
+                    || method.name.starts_with("models.")
             );
             assert!(!method.summary.is_empty());
             assert!(
@@ -199,7 +250,14 @@ mod tests {
                 .iter()
                 .filter(|m| m.name.starts_with("audio."))
                 .count(),
-            17
+            22
+        );
+        assert_eq!(
+            schemas
+                .iter()
+                .filter(|m| m.name.starts_with("models."))
+                .count(),
+            5
         );
     }
 }

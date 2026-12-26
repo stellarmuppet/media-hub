@@ -396,6 +396,7 @@ dependencies = [
  "clap",
  "media-hub-audio",
  "media-hub-hub",
+ "media-hub-models",
  "media-hub-protocol",
  "media-hub-rpc",
  "serde",
@@ -410,6 +411,7 @@ version = "0.1.0"
 dependencies = [
  "media-hub-audio",
  "media-hub-audio-pipewire",
+ "media-hub-models",
  "media-hub-protocol",
  "media-hub-rpc",
  "media-hub-store",
@@ -426,6 +428,12 @@ dependencies = [
 [[package]]
 name = "media-hub-models"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "media-hub-protocol"

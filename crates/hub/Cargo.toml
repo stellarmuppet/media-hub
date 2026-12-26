@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 media-hub-audio = { path = "../audio" }
 media-hub-audio-pipewire = { path = "../audio-pipewire" }
+media-hub-models = { path = "../models" }
 media-hub-protocol = { path = "../protocol" }
 media-hub-rpc = { path = "../rpc" }
 media-hub-store = { path = "../store" }

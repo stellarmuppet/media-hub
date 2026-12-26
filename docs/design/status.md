@@ -76,8 +76,11 @@ Locked / decided for v0:
       capture (peak -7.12 dBFS speech, floor ~-85 dBFS), 16 s voice loopback
       via `tts.response` (`playback_underruns 0`), user confirmed clean;
       duck demo re-verified (content tap -15.1 -> -27.1 dBFS steady).
-  - `sw-fr2.3` M2 Model plane + live bridge — **ready now, critical path**
-    (P1, unstarted)
+  - `sw-fr2.3` M2 Model plane + live bridge — **in progress 2026-12-26**
+    (P1): `media-hub-models` Loom HTTP client/role registry/OpenCode adapter,
+    `models.*` RPC, doctor role health, `models`/`asr`/`tts` CLIs and voice
+    POC `talk` spike (`sw-fr2.3.1`) landed; remaining: optional control-sensor
+    streaming spike (#2056), `models.bench`, broader fixture conformance
   - `sw-fr2.4` M3 Turn loop v0 (after M2; M1 done)
   - `sw-fr2.5` M4 Decisions + always-on (after M3)
   - `sw-fr2.6` M5 Agents + content routing (after M3)
@@ -203,6 +206,20 @@ Locked / decided for v0:
   [`docs/goals/qwen3-tts-port.md`](../goals/qwen3-tts-port.md). Follow-up
   beads for Kokoro-82M/Chatterbox/etc. TTS candidates and 0.6B variant still
   to be filed; final companion voice selection remains human-open.
+- **Voice POC decisions (2026-12-26, user):** chat for the POC is an
+  OpenRouter model through an **OpenCode session** (no new resident LLM ports;
+  local Qwen4/Qwen3-Coder chat can follow once the voice plane is solid);
+  **Granite is the primary live hot-mic ASR** while Qwen3-ASR-1.7B remains the
+  higher-fidelity pass on raw utterance audio for agent submissions
+  (`sw-gra.13`; budget allows both); TTS provisional voice accepted
+  (`custom` + `ryan` + "Dry and sarcastic." + seed 0) with a separable voice
+  audition TUI `sw-tts-nlt.3`; the `talk` TUI is a pit stop before wake word /
+  hot mic (M4); Loom half-streaming generality can be replaced by a
+  purpose-built server later if needed. Live POC numbers (W7900 GPU 1 under
+  `gpu-lock`, daemon PipeWire + headset): Granite warm ~36 ms on a 15 s clip,
+  Qwen3-TTS TTFA 288 ms / RTF 0.51, end-of-turn->first-audio 1.5 s (typed
+  `--once-text`) / 2.65 s (`--once-file`, includes 36 ms ASR) with OpenCode
+  chat 1.2-2.3 s dominating; voice `ryan` sample `scratch/companion-ryan-dry.wav`.
 - **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
@@ -241,26 +258,29 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-1. **M2 (`sw-fr2.3`) is ready — critical path** (P1, unstarted) — Loom HTTP
-   clients (chat SSE, speech PCM, voices, finite transcriptions, systemone,
-   `/v1/models` discovery, role registry, fake server), deterministic Loom
-   fixtures, `models.*` CLI, utterance-upload recognizer, optional
-   control-sensor streaming/#2056 spike. After M2, M3 (`sw-fr2.4`) unblocks.
-   The Qwen3-ASR-1.7B (`91ad1cb`), Granite (`47fed02`) and Qwen3-TTS
-   (`c0f35bd`) packages are available for M2 live/GPU Loom tests (serving
-   commands above and in each package README; wrap GPU runs in `gpu-lock`).
+1. **M2 (`sw-fr2.3`) in progress — try the voice POC** (`sw-fr2.3.1`):
+   `scripts/poc-voice-servers.sh` (Granite ASR :18085 + Qwen3-TTS :18084 under
+   `gpu-lock`), `media-hub --config examples/poc-voice.toml serve`, then
+   `media-hub --config examples/poc-voice.toml talk` (Space/Enter PTT, Esc
+   cancel, q quit) or `--json talk --once-text "..."`. Chat uses OpenCode with
+   `openrouter/~deepseek/deepseek-v4-flash-latest` (configurable); persona at
+   `<state_dir>/companion/AGENTS.md`; PTT while speaking cancels and listens.
+   Remaining M2: optional control-sensor streaming/#2056 spike,
+   `models.bench`, broader Loom CPU-fixture conformance. After M2, M3
+   (`sw-fr2.4`) unblocks. All three model packages are available for live/GPU
+   tests under `gpu-lock` (serving commands in each package README).
 2. **All three model ports are closed and pushed (2026-12-25)**: Qwen3-ASR
    `sw-gra.1`–`.5` + opt `sw-gra.11` (`qwen3-asr-loom` @ `91ad1cb`); Granite
    `sw-gra.6` + opt `.12.1`–`.12.4` (`granite-speech-loom` @ `47fed02`);
    Qwen3-TTS `sw-tts-nlt.1` + opt `.2.1`–`.2.3` (`qwen3-tts-loom` @
    `c0f35bd`). No agents mid-flight; GPU 1 lock free. Details above.
-3. **TTS optimization follow-up `sw-tts-nlt.2.4`** (P2, ready; future pass,
-   deferred): codec state reuse (drop per-chunk 72-frame recompute),
-   talker/codec overlap, internal frame batching, time-to-first-frame metric
-   + optional smaller first chunk if ABI allows; external benchmark
-   comparison is recorded in `sw-tts-nlt.2` / `.2.4` bead comments. Also
-   `sw-gra.12.5`–`.12.8` (P3 deferred Granite
-   micro-fusions), wave-2 ports `sw-gra.7`–`.10` (P2 ready) and TTS candidate
+3. **Optimization / follow-ups after feel testing:** TTS architecture pass
+   `sw-tts-nlt.2.4` (P2 deferred; codec state reuse, talker/codec overlap,
+   internal batching, time-to-first-frame metric; external comparison in
+   `sw-tts-nlt.2` comments); TTS voice audition TUI `sw-tts-nlt.3` (separable
+   P2); two-pass ASR policy `sw-gra.13` (Granite live + Qwen3-ASR fidelity on
+   raw audio for agents, P2); `sw-gra.12.5`–`.12.8` (P3 deferred Granite
+   micro-fusions), wave-2 ports `sw-gra.7`–`.10` (P2 ready), and TTS candidate
    follow-ups (Kokoro/Chatterbox/etc.) for future capacity.
 4. Advance `sw-4fe` (archive/provenance workflow) — checkpoints for Qwen3-ASR,
    Granite and all six Qwen3-TTS repos are archived/verified in practice;
@@ -313,7 +333,11 @@ TTFA p50 289–299 ms, bit-exact PCM); future architecture pass
 `sw-tts-nlt.2.4` open P2; wave-2 `sw-gra.7`–`.10` and `sw-4fe` ready P2;
 no agents mid-flight, GPU 1 lock free. Root provenance (`docs/setup.md`,
 `workspace.toml`) committed and `/checkpoints/` gitignored (local weights
-never checked in); **next up: M2 (`sw-fr2.3`)**.
+never checked in). **M2 model plane + voice POC live (2026-12-26)**: `talk`
+PTT TUI, OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, daemon
+`audio.ptt.*`/`audio.append`/`audio.cancel`; chat subprocess latency dominates
+end-to-audio (1.5-2.65 s measured); next: feel-test the POC, then finish
+remaining M2 pieces / start M3 (`sw-fr2.4`).
 System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.

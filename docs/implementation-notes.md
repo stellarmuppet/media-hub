@@ -429,3 +429,97 @@ per second (max 100 ms RMS -18.0 dBFS), floor ~-85 dBFS; playback finished in
 16.0 s with `counters.playback_underruns = 0`; clean shutdown. User reported
 the loopback "seems fine" — end-to-end mic → tap/pre-roll/mixer → headset
 voice path verified.
+
+## M2 model plane + voice POC spike (2026-12-26)
+
+User direction 2026-12-26: get something feelable now (pit stop before wake
+word/hot mic); no new resident LLM ports for the POC — chat is an OpenRouter
+model via an OpenCode session, live ASR is Granite (Qwen3-ASR remains the
+fidelity pass for agent submissions, bead `sw-gra.13`), TTS is Qwen3-TTS 1.7B
+CustomVoice with provisional `custom` + `ryan` + "Dry and sarcastic." + seed 0.
+A separate TTS voice audition TUI is scoped as `sw-tts-nlt.3`. Loom's
+half-streaming generality can later be replaced by a purpose-built server if
+needed (not needed for this spike).
+
+### Crates / modules
+
+- `media-hub-models` (`crates/models/`): blocking, dependency-light HTTP/1.1
+  client (`http.rs`) over loopback TCP (`http://host:port`) or `unix:/path`
+  supporting chunked responses, SSE line reads, and streaming bodies (no new
+  external crates). `loom.rs` has `LoomClient`: health (`/v1/status` +
+  `/v1/models` registration/parameter summaries), finite transcription
+  (`POST /v1/audio/transcriptions` multipart WAV), streaming speech
+  (`POST /v1/audio/speech` PCM + first-chunk/total timing), chat SSE
+  (`POST /v1/chat/completions`), voices list/register. `roles.rs` is the
+  role->deployment/endpoint registry with typed role options. `opencode.rs`
+  runs `opencode run --format json` in a per-topic workspace (persona =
+  `AGENTS.md`) and keeps the session id across turns; OpenRouter credentials
+  stay in OpenCode's own credential store. `speech.rs` has the phrase chunker
+  (sentence/clause split + word wrap) and deterministic pre-TTS gate
+  (code/inline code/tables/ASCII art/URL/length -> offer wording).
+- Hub: `models.roles`, `models.catalog`, `models.health`,
+  `models.voices.list`, `models.voices.register` RPCs (`models_rpc.rs`),
+  doctor role map + live health summaries (unreachable roles warn), status
+  `models` subsystem reports configured roles. Audio plane additions for the
+  push-to-talk voice loop: `audio.ptt.start`/`stop`/`cancel` (variable-length
+  capture from the default source, max 30 s, mono 48 kHz WAV output),
+  `audio.append` (append WAV audio to the active `tts.response` clip for
+  gapless streamed TTS, or start it), and `audio.cancel` (fade active blocking
+  clips and drop queued clips; PTT-cancels-speech). Engine gains
+  `append_or_play_samples`, `cancel_stream`, and `finish_record`.
+- CLI: `models status|catalog|voices list|register`, `asr listen --file WAV`,
+  `tts say TEXT [--out WAV] [--play]`, and the POC `talk` TUI
+  (`crates/cli/src/{models_cli,talk}.rs`). `talk` uses daemon audio RPCs for
+  PTT capture, chunk append, playback cancel; ASR/chat/TTS workers run in
+  background threads and report stage timings. Persona workspace defaults to
+  `<state_dir>/companion` (writes default `AGENTS.md` if absent; `--persona`
+  overrides; `--chat-workspace`/`--chat-session` supported). `--once-text` /
+  `--once-file` run one non-interactive turn (global `--json` emits pure
+  metrics JSON). POC config: `examples/poc-voice.toml`; GPU 1 model server
+  launcher: `scripts/poc-voice-servers.sh` (Granite ASR :18085 + Qwen3-TTS
+  CustomVoice :18084, wrapped in `tools/gpu-lock`, logs `.tmp/poc-voice/`).
+  TUI controls: Space/Enter toggle PTT, Esc cancel, `q`/Ctrl-C quit; PTT while
+  speaking cancels playback and starts listening (half-duplex, no speech-onset
+  VAD barge-in yet); gate-held replies print the offer text and full reply.
+
+### Live validation (2026-12-26, W7900 GPU 1, 204 W cap, gpu-lock owner lead)
+
+- `models status` with `examples/poc-voice.toml`: Granite + Qwen3-TTS
+  endpoints `[ready]` (registration + parameters ready), chat OpenCode adapter
+  ready.
+- `asr listen --file scratch/audio/asr_en.wav` (15 s English): transcript OK,
+  warm `elapsed_ms = 36.5 ms` (cold first request includes elastic weight
+  activation).
+- `tts say "Nice try. Even your backup plan needs a backup plan."` (4.64 s
+  audio, 4.64 s PCM 222,720 bytes): `ttfa_ms = 287.8`, `total_ms = 2355.1`,
+  `rtf = 0.508`.
+- `talk --once-text "Give me one dry, sarcastic line about Mondays."` via
+  PipeWire daemon: reply spoken and played (`playback=5180 ms`): chat 1228 ms,
+  TTS first chunk 276 ms, **end-to-audio 1518 ms**, OpenRouter cost $0.0003.
+- `talk --once-file scratch/audio/asr_en.wav`: Granite 36.5 ms, chat 2332 ms,
+  TTS first 268 ms, **end-to-audio 2654 ms**, TTS total 5501 ms for 11.1 s
+  audio, playback 11.1 s, cost $0.00062 (chat via OpenCode subprocess
+  dominates; session has no token streaming in this adapter).
+- Live PTT through daemon (`audio.ptt.start` → 2 s → `audio.ptt.stop`):
+  captured 96,256 frames (2.005 s) from the VOID headset mic into WAV; silent
+  room ambient peak -68.7 dBFS (earlier 1.2 s attempt all-zero during stream
+  startup). PipeWire default capture/playback routed to the headset; TUI
+  start/quit verified under a PTY; pause-button not tested beyond the
+  daemon RPC flow (user is expected to test by speaking into the headset).
+
+### Limitations / remaining M2 work
+
+- `talk` is explicitly a POC spike (`sw-fr2.3.1`), not the M3 turn controller:
+  no wake word, VAD endpointing/conversation window, learned decisions,
+  transcript streaming, OpenCode agent/task bridge, surfaces, or content
+  routing; no long-term memory; single session per run unless
+  `--chat-session` is passed.
+- OpenCode chat returns text at end of turn (no incremental deltas to the hub);
+  hub-side `chat_stream` SSE client is implemented and tested against a fake
+  Loom server for M3/local chat roles.
+- Remaining M2 (`sw-fr2.3`) scope: optional control-sensor streaming spike
+  (#2056), `models.bench` RPC, and broader fixture conformance wiring against
+  Loom CPU fixtures (currently fake-server tests cover HTTP/SSE/chunked/
+  multipart/opencode; Loom GPU servers validated manually above).
+- TTS voice selection remains open; audition TUI is `sw-tts-nlt.3`. TTS
+  optimization pass `.2.4` remains deferred P2.

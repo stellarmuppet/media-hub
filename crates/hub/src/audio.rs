@@ -43,6 +43,15 @@ pub struct PlayOutcome {
 }
 
 #[derive(Debug, Clone)]
+pub struct AppendOutcome {
+    pub stream: String,
+    pub file: String,
+    pub frames: u64,
+    pub duration_ms: u64,
+    pub appended: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct RecordOutcome {
     pub source: String,
     pub out: String,
@@ -388,6 +397,98 @@ impl AudioService {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Start a variable-length push-to-talk capture (capped at 30 s).
+    pub fn ptt_start(&self) -> Result<u64, AudioError> {
+        const MAX_PTT_SECONDS: f64 = 30.0;
+        let target_frames = (MAX_PTT_SECONDS * 48_000.0) as usize;
+        let id = {
+            let mut engine = self.lock_engine();
+            engine.begin_record(target_frames)
+        };
+        if self.simulated {
+            // Keep simulated tests useful: feed one second of deterministic
+            // capture audio that `ptt_stop` returns.
+            let start = self.sim_capture_pos.fetch_add(48_000, Ordering::Relaxed);
+            let frames = simulated_source_frames(start, 48_000);
+            let mut engine = self.lock_engine();
+            engine.feed_capture(&frames);
+        }
+        Ok(id)
+    }
+
+    /// Stop a push-to-talk capture, write mono 48 kHz WAV, return stats.
+    pub fn ptt_stop(&self, id: u64, out: &str) -> Result<RecordOutcome, AudioError> {
+        let samples = {
+            let mut engine = self.lock_engine();
+            engine.finish_record(id).ok_or_else(|| {
+                AudioError::not_found(format!("no active push-to-talk capture {id}"))
+            })?
+        };
+        let frames = samples.len() as u64;
+        let (rms_db, peak_db) = measure_db(&samples);
+        let wav = WavData {
+            sample_rate: media_hub_audio::CANONICAL_SAMPLE_RATE,
+            channels: 1,
+            samples,
+        };
+        let bytes = write_wav_pcm16(Path::new(out), &wav)
+            .map_err(|err| AudioError::io(format!("failed to write {out}: {err}")))?;
+        let sample_rate = media_hub_audio::CANONICAL_SAMPLE_RATE;
+        let seconds = frames as f64 / sample_rate as f64;
+        Ok(RecordOutcome {
+            source: "ptt".to_owned(),
+            out: out.to_owned(),
+            seconds,
+            frames,
+            sample_rate,
+            channels: 1,
+            peak_db,
+            rms_db,
+            bytes,
+        })
+    }
+
+    /// Discard an in-progress push-to-talk capture.
+    pub fn ptt_cancel(&self, id: u64) -> bool {
+        let mut engine = self.lock_engine();
+        engine.finish_record(id).is_some()
+    }
+
+    /// Append WAV audio to the active `stream` clip (or start one). Audio is
+    /// resampled to the canonical 48 kHz stereo mix; used for streamed TTS.
+    pub fn append(
+        &self,
+        file: &str,
+        stream: Option<&str>,
+        class: Option<StreamClass>,
+    ) -> Result<AppendOutcome, AudioError> {
+        let samples = load_clip_stereo_48k(Path::new(file))?;
+        let frames = (samples.len() / 2) as u64;
+        let stream_name = match stream {
+            Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
+            _ => "tts.response".to_owned(),
+        };
+        let (stream_ref, duration_ms, appended) = {
+            let mut engine = self.lock_engine();
+            let (request, appended) =
+                engine.append_or_play_samples(&stream_name, class, samples, false)?;
+            (request.stream, request.duration_ms, appended)
+        };
+        Ok(AppendOutcome {
+            stream: stream_ref,
+            file: file.to_owned(),
+            frames,
+            duration_ms,
+            appended,
+        })
+    }
+
+    /// Cancel active blocking clips (and queued clips) for a stream (or all).
+    pub fn cancel(&self, stream: Option<&str>) -> u32 {
+        let mut engine = self.lock_engine();
+        engine.cancel_stream(stream)
     }
 
     pub fn monitor_start(&self, source: Option<&str>) -> Result<MonitorStatus, AudioError> {

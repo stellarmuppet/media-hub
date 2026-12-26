@@ -6,7 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+media-hub-audio = { path = "../audio" }
 media-hub-hub = { path = "../hub" }
+media-hub-models = { path = "../models" }
 media-hub-protocol = { path = "../protocol" }
 media-hub-rpc = { path = "../rpc" }
 clap.workspace = true

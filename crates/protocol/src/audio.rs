@@ -359,6 +359,44 @@ pub struct MonitorStartParams {
     pub source: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PttStartParams {
+    /// Maximum PTT recording length in seconds (default 30, max 120).
+    pub max_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PttStopParams {
+    pub id: u64,
+    pub out: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PttCancelParams {
+    pub id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppendParams {
+    pub file: String,
+    #[serde(default)]
+    pub stream: Option<String>,
+    #[serde(default)]
+    pub class: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CancelParams {
+    /// Stream to cancel (e.g. `tts.response`); omit to cancel all blocking
+    /// clips.
+    pub stream: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkResult {
     pub trace_id: TraceId,
@@ -443,6 +481,50 @@ pub struct PlayResult {
     pub waited: bool,
     /// `finished` or `cancelled` (e.g. preempted by an urgent announcement).
     pub outcome: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PttStartResult {
+    pub id: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PttStopResult {
+    pub trace_id: TraceId,
+    pub id: u64,
+    pub out: String,
+    pub frames: u64,
+    pub seconds: f64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub peak_db: f32,
+    pub rms_db: f32,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PttCancelResult {
+    pub trace_id: TraceId,
+    pub id: u64,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppendResult {
+    pub trace_id: TraceId,
+    pub stream: String,
+    pub file: String,
+    pub frames: u64,
+    pub duration_ms: u64,
+    /// `true` when appended to an already-active stream clip, `false` when a
+    /// new clip was started.
+    pub appended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelResult {
+    pub trace_id: TraceId,
+    pub cancelled: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

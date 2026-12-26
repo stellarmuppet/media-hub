@@ -120,17 +120,49 @@ fn roles_check(config: &Config) -> DoctorCheck {
             "roles",
             CheckStatus::Warn,
             "no model roles configured yet",
-            "bind roles under [models.roles.<role>] when M2 lands",
+            "bind roles under [models.roles.<role>] (e.g. chat, asr, tts, transcribe)",
         );
     }
-    let mut roles: Vec<String> = config
-        .models
-        .roles
-        .iter()
-        .map(|(role, binding)| format!("{role}={}", binding.deployment))
-        .collect();
-    roles.sort();
-    check("roles", CheckStatus::Ok, roles.join(", "))
+    let registry = crate::models::registry_from_config(config);
+    let health = crate::models::health_all(&registry);
+    let mut parts = Vec::new();
+    let mut any_problem = false;
+    for role in &health {
+        let is_opencode = registry
+            .binding(&role.role)
+            .and_then(|binding| binding.option_str("adapter"))
+            == Some("opencode");
+        let endpoint = role.endpoint.as_deref().unwrap_or(if is_opencode {
+            "adapter:opencode"
+        } else {
+            "(no endpoint)"
+        });
+        let state = if role.reachable && role.registration_ready {
+            "ready"
+        } else {
+            any_problem = true;
+            if role.reachable {
+                "not-ready"
+            } else {
+                "unreachable"
+            }
+        };
+        parts.push(format!(
+            "{}={}@{endpoint}[{state}]",
+            role.role, role.deployment
+        ));
+    }
+    let detail = parts.join(", ");
+    if any_problem {
+        check_with_hint(
+            "roles",
+            CheckStatus::Warn,
+            detail,
+            "start the configured Loom servers (or fix [models] endpoints); `media-hub models status` shows details",
+        )
+    } else {
+        check("roles", CheckStatus::Ok, detail)
+    }
 }
 
 fn audio_service_check(audio: &crate::audio::AudioStartupInfo) -> DoctorCheck {
@@ -372,6 +404,7 @@ mod tests {
     #[test]
     fn roles_check_reports_bindings() {
         let mut config = Config::default();
+        config.models.endpoint = Some("http://127.0.0.1:9".into());
         config.models.roles.insert(
             "asr".into(),
             crate::config::ModelRoleConfig {
@@ -380,8 +413,14 @@ mod tests {
             },
         );
         let result = roles_check(&config);
-        assert_eq!(result.status, CheckStatus::Ok);
-        assert_eq!(result.detail, "asr=qwen3-asr-1.7b");
+        assert_eq!(result.status, CheckStatus::Warn);
+        assert!(
+            result
+                .detail
+                .contains("asr=qwen3-asr-1.7b@http://127.0.0.1:9"),
+            "{}",
+            result.detail
+        );
     }
 
     #[test]

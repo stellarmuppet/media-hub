@@ -5,6 +5,8 @@ pub mod audio;
 pub mod audio_rpc;
 pub mod config;
 pub mod doctor;
+pub mod models;
+pub mod models_rpc;
 pub mod paths;
 pub mod server;
 pub mod service;

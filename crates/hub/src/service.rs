@@ -261,10 +261,10 @@ impl Service {
             event_schema_version: EVENT_SCHEMA_VERSION,
             methods: method_schemas(),
             notes: vec![
-                "M1: audio plane ready (PipeWire or simulated backend, logical graph, mixer, ducking, taps, monitor)".to_owned(),
-                "signal, models, session, and agents are still compile-time stubs until M2-M5".to_owned(),
+                "M1: audio plane ready (PipeWire or simulated backend, logical graph, mixer, ducking, taps, monitor, PTT capture/append/cancel)".to_owned(),
+                "M2: models plane ready (Loom HTTP clients, role registry, models.* RPC, OpenCode chat adapter); signal, session, and agents remain stubs until M3-M5".to_owned(),
                 "Event log is JSONL at <state_dir>/sessions/<YYYY-MM-DD>/hub.jsonl with a log_header first line".to_owned(),
-                "The daemon performs no GPU or network work yet".to_owned(),
+                "The daemon does not load models itself; config binds roles to loopback/unix Loom endpoints".to_owned(),
             ],
         }
     }
@@ -293,8 +293,25 @@ impl Service {
             },
             SubsystemStatus {
                 name: "models".into(),
-                state: "stub".into(),
-                detail: "Loom HTTP clients and role registry arrive in M2".into(),
+                state: if self.config().models.roles.is_empty() {
+                    "stub".into()
+                } else {
+                    "ready".into()
+                },
+                detail: {
+                    let config = self.config();
+                    if config.models.roles.is_empty() {
+                        "no model roles configured (bind [models.roles.<role>])".into()
+                    } else {
+                        let roles: Vec<String> = config
+                            .models
+                            .roles
+                            .iter()
+                            .map(|(role, binding)| format!("{role}={}", binding.deployment))
+                            .collect();
+                        format!("{} role(s): {}", roles.len(), roles.join(", "))
+                    }
+                },
             },
             SubsystemStatus {
                 name: "session".into(),

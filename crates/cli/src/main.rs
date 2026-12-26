@@ -1,5 +1,8 @@
 //! `media-hub` CLI: daemon (`serve`) plus thin RPC clients and offline tools.
 
+mod models_cli;
+mod talk;
+
 use clap::{Parser, Subcommand};
 use media_hub_hub::server::{bind_socket, serve_listener, BindError};
 use media_hub_hub::{load_config, Config, RuntimePaths, Service};
@@ -123,6 +126,93 @@ enum Command {
     Audio {
         #[command(subcommand)]
         command: AudioCommand,
+    },
+    /// Model-plane debug CLIs (role status, Loom catalog, voices).
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+    /// ASR debug CLI (finite transcription against the configured role).
+    Asr {
+        #[command(subcommand)]
+        command: AsrCommand,
+    },
+    /// TTS debug CLI (streaming synthesis against the configured role).
+    Tts {
+        #[command(subcommand)]
+        command: TtsCommand,
+    },
+    /// Voice POC spike: push-to-talk TUI (Granite ASR + OpenCode/OpenRouter + Qwen3-TTS).
+    Talk(talk::TalkArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsCommand {
+    /// Show configured model roles and Loom/OpenCode adapter health.
+    Status,
+    /// Print the `/v1/models` catalog from a Loom endpoint (default chat role).
+    Catalog {
+        #[arg(long)]
+        role: Option<String>,
+    },
+    /// List or register voices on the TTS Loom endpoint.
+    Voices {
+        #[command(subcommand)]
+        command: ModelsVoicesCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ModelsVoicesCommand {
+    /// List voices reported by `/v1/audio/voices`.
+    List {
+        #[arg(long)]
+        role: Option<String>,
+    },
+    /// Upload a WAV reference voice to `/v1/audio/voices`.
+    Register {
+        id: String,
+        file: PathBuf,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AsrCommand {
+    /// Transcribe a WAV file with the configured ASR role (Granite by default).
+    Listen {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, default_value = "asr")]
+        role: String,
+        #[arg(long)]
+        language: Option<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TtsCommand {
+    /// Synthesize text to a 24 kHz WAV using the configured TTS role.
+    Say {
+        text: String,
+        #[arg(long, default_value = "tts")]
+        role: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        voice: Option<String>,
+        #[arg(long)]
+        instructions: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Append to the daemon's `tts.response` stream and wait for playback.
+        #[arg(long)]
+        play: bool,
     },
 }
 
@@ -720,7 +810,101 @@ async fn run(cli: Cli) -> Result<u8, CliError> {
             let mut client = connect(&paths).await?;
             run_audio_command(&mut client, command, json).await
         }
+        Command::Models { command } => {
+            let (config, _paths) = load_config_and_paths(config_flag)?;
+            let result = match command {
+                ModelsCommand::Status => models_cli::print_models_status(&config, json),
+                ModelsCommand::Catalog { role } => {
+                    models_cli::run_models_catalog(&config, role.as_deref(), json)
+                }
+                ModelsCommand::Voices { command } => match command {
+                    ModelsVoicesCommand::List { role } => {
+                        models_cli::run_models_voices_list(&config, role.as_deref(), json)
+                    }
+                    ModelsVoicesCommand::Register {
+                        id,
+                        file,
+                        role,
+                        model,
+                    } => models_cli::run_models_voices_register(
+                        &config,
+                        role.as_deref(),
+                        &id,
+                        &file.display().to_string(),
+                        model.as_deref(),
+                        json,
+                    ),
+                },
+            };
+            result.map(|_| 0).map_err(CliError::error)
+        }
+        Command::Asr { command } => {
+            let (config, _paths) = load_config_and_paths(config_flag)?;
+            match command {
+                AsrCommand::Listen {
+                    file,
+                    role,
+                    language,
+                    prompt,
+                } => models_cli::run_asr_listen(
+                    &config,
+                    &file,
+                    &role,
+                    language.as_deref(),
+                    prompt.as_deref(),
+                    json,
+                )
+                .map(|_| 0)
+                .map_err(CliError::error),
+            }
+        }
+        Command::Tts { command } => {
+            let (config, paths) = load_config_and_paths(config_flag)?;
+            match command {
+                TtsCommand::Say {
+                    text,
+                    role,
+                    out,
+                    voice,
+                    instructions,
+                    seed,
+                    play,
+                } => models_cli::run_tts_say(
+                    &config,
+                    &paths,
+                    &text,
+                    &role,
+                    out.as_deref(),
+                    voice.as_deref(),
+                    instructions.as_deref(),
+                    seed,
+                    play,
+                    json,
+                )
+                .await
+                .map(|_| 0)
+                .map_err(CliError::error),
+            }
+        }
+        Command::Talk(args) => {
+            let (config, paths) = load_config_and_paths(config_flag)?;
+            talk::talk_command(args, config, paths, json)
+                .await
+                .map(|_| 0)
+                .map_err(CliError::error)
+        }
     }
+}
+
+/// Load config and resolve runtime paths for offline/model commands.
+fn load_config_and_paths(config_flag: Option<&Path>) -> Result<(Config, RuntimePaths), CliError> {
+    let path = config_path(config_flag);
+    let loaded = load_config(&path, config_flag.is_some()).map_err(|err| CliError {
+        exit: EXIT_USAGE,
+        text: err.to_string(),
+    })?;
+    let paths = RuntimePaths::resolve(config_flag, &loaded.config);
+    Ok((loaded.config, paths))
 }
 
 fn parse_db(text: &str) -> Result<f32, CliError> {

@@ -240,4 +240,14 @@ pub mod methods {
     pub const AUDIO_MONITOR_START: &str = "audio.monitor.start";
     pub const AUDIO_MONITOR_STOP: &str = "audio.monitor.stop";
     pub const AUDIO_CONTENT_STATUS: &str = "audio.content.status";
+    pub const AUDIO_PTT_START: &str = "audio.ptt.start";
+    pub const AUDIO_PTT_STOP: &str = "audio.ptt.stop";
+    pub const AUDIO_PTT_CANCEL: &str = "audio.ptt.cancel";
+    pub const AUDIO_APPEND: &str = "audio.append";
+    pub const AUDIO_CANCEL: &str = "audio.cancel";
+    pub const MODELS_ROLES: &str = "models.roles";
+    pub const MODELS_CATALOG: &str = "models.catalog";
+    pub const MODELS_HEALTH: &str = "models.health";
+    pub const MODELS_VOICES_LIST: &str = "models.voices.list";
+    pub const MODELS_VOICES_REGISTER: &str = "models.voices.register";
 }
