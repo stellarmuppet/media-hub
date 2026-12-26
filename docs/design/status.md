@@ -1,6 +1,6 @@
 # media-hub design status and resume notes
 
-Living snapshot (updated 2026-12-25). Keep short; update after each working
+Living snapshot (updated 2026-12-26). Keep short; update after each working
 session. Main docs: [high-level design](high-level-design.md) (**accepted v0**,
 `sw-dt8`), [ADRs](adr/README.md), [ASR options and latency](asr-options-and-latency.md),
 [model/prior survey](model-and-prior-survey.md),
@@ -76,7 +76,8 @@ Locked / decided for v0:
       capture (peak -7.12 dBFS speech, floor ~-85 dBFS), 16 s voice loopback
       via `tts.response` (`playback_underruns 0`), user confirmed clean;
       duck demo re-verified (content tap -15.1 -> -27.1 dBFS steady).
-  - `sw-fr2.3` M2 Model plane + live bridge (ready now)
+  - `sw-fr2.3` M2 Model plane + live bridge — **ready now, critical path**
+    (P1, unstarted)
   - `sw-fr2.4` M3 Turn loop v0 (after M2; M1 done)
   - `sw-fr2.5` M4 Decisions + always-on (after M3)
   - `sw-fr2.6` M5 Agents + content routing (after M3)
@@ -84,10 +85,12 @@ Locked / decided for v0:
 - **Epic `sw-gra` — ASR ladder model ports**:
   - **wave 1 complete (2026-12-25), independently verified by lead**:
     `sw-gra.1`–`.5` all closed by `port1`. Package repo
-    `sources/qwen3-asr-loom` `main` @ `17ff05d`, clean, **pushed**
-    (`origin/main` = `17ff05d`; head adds self-measured benchmark/host docs;
+    `sources/qwen3-asr-loom` `main` @ `91ad1cb` (head adds the "Generated
+    with" attestation: DeepSeek V4.1 Flash 1214 via OpenRouter, session cost
+    $1.38), clean, **pushed**; optimization pass at `af9ede7`
+    (code `52d2475`). Verified baseline (pre-optimization):
     code `76865c2`, validation `db947e2`, offline-fetch `91f867a`, handoff
-    `b8813a0`, benchmarks `17ff05d`). Lead verification re-ran: Loom unit
+    `b8813a0`, benchmarks `17ff05d`. Lead verification re-ran: Loom unit
     checks 8 cases on GPU 1 and CPU (`amdgpu://1`, `task`/`x86:avx2`);
     GPU access-sanitizer unit pass; GPU `loom-serve` smoke + boundary pass;
     GPU bench (warm=5) WER 0.0323, warm TTFS p50 212.8 / 1060.3 / 2431.7 ms
@@ -132,40 +135,74 @@ Locked / decided for v0:
     `docs/porting-notes.md`/`README.md`; provenance in workspace
     `docs/setup.md`/`workspace.toml` (committed in root). Minor drift:
     handoff checklist commit list omits `17ff05d` (benchmark/host docs added
-    after handoff).
-  - **wave 2 ready now (`sw-gra.6`–`.10`, unassigned; split across tandem
-    agents, one repo per port, follow the model-implementation guide)**:
-    `.6` Granite Speech 5.0 470M TurboCTC, `.7` Cohere Transcribe 2 family,
-    `.8` Nemotron 3.5 ASR Streaming 0.6B, `.9` Qwen3-ASR follow-ons
+    after handoff), since superseded by optimization `af9ede7` + attestation
+    `91ad1cb`.
+  - **Granite Speech 5.0 470M TurboCTC — CLOSED 2026-12-25** (`sw-gra.6`
+    closed by `porting-granite`; `sw-gra.12.1`–`.12.4` optimization round
+    closed, lead verified under `gpu-lock`; repo
+    `stellarmuppet/granite-speech-loom` @ `47fed02` pushed/synced clean;
+    port `bbce007`/`6b99a39`, optimization `.12.2` `5f967a9`, `.12.1`
+    `087206a`, `.12.3` `2b51e14`, `.12.4` `8f2627e`; README "Generated
+    with" attestation $1.31 `47fed02`). Checkpoint
+    `ibm-granite/granite-speech-5.0-470m-turboctc@b8e0718e` archived
+    read-only, checksums 14/14 OK, 0 write bits, manifest record. Final
+    W7900 204 W warm TTFS p50/p95 (1/8/15/20 s): 7.9/8.2, 14.3/14.7,
+    30.2/32.4, 21.9/23.1 ms; RTF 0.001–0.008; CPU RTF 0.178–0.182;
+    weights 0.95 GB; weighted WER 0.0430 (4 English clips; med_8s 0.10
+    BF16 filler/word near-tie, long_20s equal to Qwen 0.0278). Lead re-ran
+    smoke/boundary/bench at `8f2627e` (7.9/14.7/30.4/22.6 ms p50, WER
+    0.0430). Granite is 16–19× faster GPU / ~10× CPU / 4.3× smaller than
+    optimized Qwen3-ASR-1.7B (no Chinese/52-lang coverage). **Advice:** Qwen
+    stays primary transcript-of-record/multilingual; Granite is the fast
+    English/small-model companion rung; broaden WER beyond 4 clips
+    (+ multilingual spot-check) before making it primary English ASR; defer
+    optional P3 micro-fusions `sw-gra.12.5`–`.12.8`. Goal prompt:
+    [`docs/goals/granite-speech-470m-port.md`](../goals/granite-speech-470m-port.md).
+  - **wave 2 still ready (`sw-gra.7`–`.10`, unassigned P2; one repo per
+    port, follow the model-implementation guide)**: `.7` Cohere Transcribe 2
+    family, `.8` Nemotron 3.5 ASR Streaming 0.6B, `.9` Qwen3-ASR follow-ons
     (0.6B/Confucius4-R2T2/ForcedAligner), `.10` Parakeet-Realtime-EOU-120M.
   - Goal prompt: [`docs/goals/qwen3-asr-1.7b-port.md`](../goals/qwen3-asr-1.7b-port.md).
   - `sources/qwen3-asr-loom` is owned by `port1` (now pushed/synced at
-    `17ff05d`); don't edit without coordinating.
+    `91ad1cb`); don't edit without coordinating.
+  - `sources/granite-speech-loom` is owned by `porting-granite` (pushed/synced
+    at `47fed02`); don't edit without coordinating.
 - **Epic `sw-tts-nlt` — TTS provider ladder (D19/ADR-0006, quality-first nice
   voices)**: Pocket TTS (`hrx-library/model/kyutai/pocket-tts`, CC-BY-4.0)
-  stays bring-up only. First port bead **`sw-tts-nlt.1`** (P1, unassigned) —
-  port **Qwen3-TTS-12Hz** family (0.6B/1.7B; Base 3 s clone, CustomVoice 9
-  timbres + style/emotion instructions, VoiceDesign natural-language voice;
-  Apache-2.0; 10 languages; 12 Hz speech tokenizer; streaming claimed ~97 ms
-  TTFA) to Loom speech ABI 2. Goal prompt:
-  [`docs/goals/qwen3-tts-port.md`](../goals/qwen3-tts-port.md). Checkpoints
-  (Apache-2.0, ungated, **not yet fetched** 2026-12-25): 1.7B-CustomVoice @
-  `0c0e3051f131…` (4.52 GB), 1.7B-VoiceDesign @ `5ecdb67327fd…` (4.52 GB),
-  1.7B-Base @ `fd4b25438912…` (4.54 GB), 0.6B-CustomVoice @ `85e237c12c02…`
-  (2.50 GB), 0.6B-Base @ `5d83992436ea…` (2.52 GB), Tokenizer-12Hz @
-  `7dd38ad4e9ba…` (0.68 GB). Human cache pull:
-  `.venv/bin/hf download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` (repeat per
-  repo; ~14 GB for all three 1.7B + tokenizer, ~19 GB full family); human
-  downloads complete 2026-12-25 — all six snapshots present in HF cache with
-  pinned revisions, expected file sizes, 0 `.incomplete` blobs; sha256
-  spot-check of 1.7B-CustomVoice model/speech_tokenizer matches HF LFS oids
-  (archive/provenance still to be done by porting agent). Scaffold repo
-  created + pushed 2026-12-25:
-  `stellarmuppet/qwen3-tts-loom` @ `1801ebd` (LICENSE, NOTICE, README,
-  docs/porting-notes scaffold; `sources/qwen3-tts-loom`). Other
-  TTS candidates (Kokoro-82M Apache-2.0 fixed-voice light fallback,
-  Chatterbox/Turbo MIT, Supertonic/Ming/VoxCPM2/CosyVoice) to be filed as
-  follow-up beads; bake-off picks the companion voice.
+  stays bring-up only. **Qwen3-TTS-12Hz 1.7B port CLOSED 2026-12-25**
+  (`sw-tts-nlt.1` closed by `tts-port1`; repo
+  `stellarmuppet/qwen3-tts-loom` @ `c0f35bd`, pushed/synced clean; code
+  `b704c36`, validation `714ccc1`; README benchmarks + "Generated with"
+  attestation $1.33 `c0f35bd`). Validated V1–V5: tokenizer exact, codec
+  76.01 dB native-F32 SNR / corr 0.999999988, Base x-vector corr 0.999998;
+  compile 325/325 (159 roots) + isolated bench 16/16 + unit/sanitizer 4/4
+  + smoke/boundary + offline `loom-fetch` serving; V3 GPU clean WER 0.0 /
+  stressed 0.0106 / Chinese CER 0.0, review set 0.2281 (documented BF16
+  near-tie/pronunciation), CPU subset parity 0.0; V4 35-clip blind bake-off
+  incl. Pocket TTS baseline at `scratch/bakeoff/` (lead listened: no obvious
+  quality issues; formal feature ratings deferred; provisional companion
+  voice suggestion `custom` + `ryan` + "Dry and sarcastic." + seed 0; a
+  fresh listenable sample is `scratch/companion-ryan-dry.wav`); V5 baseline
+  GPU TTFA p50 372–392 ms, RTF 1.383/1.789/2.388. **Optimization passes
+  1–3 all closed** (`sw-tts-nlt.2.1` algorithm compact decoder context
+  `0efa43b`; `.2.2` first-pass fusions `388daec`; `.2.3` tiled F32 codec
+  conv/linear kernels `7e5977c`): GPU RTF **0.525 / 0.529 / 0.551**
+  short/medium/long (2.63×/3.38×/4.34× cumulative), TTFA p50 **289–299 ms**
+  (≤500 ms p50 budget), long chunk cadence ~0.65–0.69 s per 1.28 s chunk,
+  bit-exact PCM (28/28 V3 WAVs), same V1/V2/V3 gates, CPU RTF ~15.1–15.7.
+  External comparison (official report H100-class RTF 0.313 / 101 ms
+  first-packet; vLLM-Omni L4 0.35 / 72 ms; faster-qwen3-tts 4090 0.237 /
+  174 ms) is recorded in bead comments; **future architecture pass
+  `sw-tts-nlt.2.4`** (open P2, ready; codec state reuse removing full
+  72-frame recompute, talker/codec overlap, internal batching, time-to-
+  first-frame metric, smaller first chunk if ABI allows; stopping bar RTF
+  0.5–0.6) is deferred — stopping bar for passes 1–3 (RTF 0.55–0.65) was
+  already met. All six checkpoints (1.7B CustomVoice/VoiceDesign/Base, 0.6B
+  CustomVoice/Base, Tokenizer-12Hz) archived read-only with checksums +
+  manifest records. Goal prompt:
+  [`docs/goals/qwen3-tts-port.md`](../goals/qwen3-tts-port.md). Follow-up
+  beads for Kokoro-82M/Chatterbox/etc. TTS candidates and 0.6B variant still
+  to be filed; final companion voice selection remains human-open.
 - **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
@@ -204,45 +241,33 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-1. **M2 (`sw-fr2.3`) is ready** (P1) — Loom HTTP clients (chat SSE, speech
-   PCM, voices, finite transcriptions, systemone, `/v1/models` discovery,
-   role registry, fake server), deterministic Loom fixtures, `models.*` CLI,
-   utterance-upload recognizer, optional control-sensor streaming/#2056
-   spike. After M2, M3 (`sw-fr2.4`) unblocks. The Qwen3-ASR-1.7B package is
-   now available for the M2 live/GPU Loom tests (serving commands above;
-   repo pushed/synced at `17ff05d`).
-2. **`sw-gra.6` Granite Speech 5.0 470M TurboCTC — CLOSED 2026-12-25**
-   (`porting-granite`; `stellarmuppet/granite-speech-loom` @ `8f2627e`
-   pushed/synced; port `bbce007`/`6b99a39`, optimization `.12.2` `5f967a9`,
-   `.12.1` `087206a`, `.12.3` `2b51e14`, `.12.4` `8f2627e`). Checkpoint
-   `ibm-granite/granite-speech-5.0-470m-turboctc@b8e0718e` archived read-only,
-   checksums 14/14 OK, 0 write bits, manifest record. **Final W7900 204 W
-   warm TTFS p50/p95 (1/8/15/20 s): 7.9/8.2, 14.3/14.7, 30.2/32.4,
-   21.9/23.1 ms; RTF 0.001–0.008; CPU RTF 0.178–0.182; weights 0.95 GB;
-   weighted WER 0.0430 (4 English clips; med_8s 0.10 BF16 filler/word
-   near-tie, long_20s equal to Qwen 0.0278).** First optimization round
-   (`sw-gra.12.1`–`.12.4` closed): small-M padded WMMA tile (short1s
-   31.7→7.9 ms), NT2/MT2 rows-1024 WMMA (~5% long), fused LDS block-rel-pos
-   attention (6.3× isolated), workgroup FFT log-mel (2.93 ms→28.8 µs ~101×).
-   Lead re-ran smoke/boundary/bench under `gpu-lock` at `8f2627e` (7.9/14.7/
-   30.4/22.6 ms p50, WER 0.0430). Granite is 16–19× faster GPU / ~10× CPU /
-   4.3× smaller than optimized Qwen3-ASR-1.7B (no Chinese/52-lang coverage).
-   **Advice:** Qwen stays primary transcript-of-record/multilingual; Granite
-   is the fast English/small-model companion rung; broaden WER beyond 4 clips
-   (+ multilingual spot-check) before making it primary English ASR; defer
-   optional P3 micro-fusions `sw-gra.12.5`–`.12.8` (latency already 10–20×
-   inside budget). Other wave-2 beads (`.7`–`.10`) remain ready P2.
-3. **TTS started**: `sw-tts-nlt.1` Qwen3-TTS port ready once the human pulls
-   its checkpoints into HF cache (not yet fetched; command above) and an
-   agent claims it; goal prompt written. Kokoro-82M/Chatterbox/etc. TTS
-   ports to file as follow-ups; listening bake-off chooses the companion
-   voice.
-4. Advance `sw-4fe` (archive/provenance workflow) — wave-1 checkpoint was
-   archived/verified in practice; capture lessons + workflow.
+1. **M2 (`sw-fr2.3`) is ready — critical path** (P1, unstarted) — Loom HTTP
+   clients (chat SSE, speech PCM, voices, finite transcriptions, systemone,
+   `/v1/models` discovery, role registry, fake server), deterministic Loom
+   fixtures, `models.*` CLI, utterance-upload recognizer, optional
+   control-sensor streaming/#2056 spike. After M2, M3 (`sw-fr2.4`) unblocks.
+   The Qwen3-ASR-1.7B (`91ad1cb`), Granite (`47fed02`) and Qwen3-TTS
+   (`c0f35bd`) packages are available for M2 live/GPU Loom tests (serving
+   commands above and in each package README; wrap GPU runs in `gpu-lock`).
+2. **All three model ports are closed and pushed (2026-12-25)**: Qwen3-ASR
+   `sw-gra.1`–`.5` + opt `sw-gra.11` (`qwen3-asr-loom` @ `91ad1cb`); Granite
+   `sw-gra.6` + opt `.12.1`–`.12.4` (`granite-speech-loom` @ `47fed02`);
+   Qwen3-TTS `sw-tts-nlt.1` + opt `.2.1`–`.2.3` (`qwen3-tts-loom` @
+   `c0f35bd`). No agents mid-flight; GPU 1 lock free. Details above.
+3. **TTS optimization follow-up `sw-tts-nlt.2.4`** (P2, ready; future pass,
+   deferred): codec state reuse (drop per-chunk 72-frame recompute),
+   talker/codec overlap, internal frame batching, time-to-first-frame metric
+   + optional smaller first chunk if ABI allows; external benchmark
+   comparison is recorded in `sw-tts-nlt.2` / `.2.4` bead comments. Also
+   `sw-gra.12.5`–`.12.8` (P3 deferred Granite
+   micro-fusions), wave-2 ports `sw-gra.7`–`.10` (P2 ready) and TTS candidate
+   follow-ups (Kokoro/Chatterbox/etc.) for future capacity.
+4. Advance `sw-4fe` (archive/provenance workflow) — checkpoints for Qwen3-ASR,
+   Granite and all six Qwen3-TTS repos are archived/verified in practice;
+   capture lessons + workflow.
 5. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
-   "muppet", TTS candidate) — file beads/agents following the
-   model-implementation guide when reached (Qwen3-TTS now filed under
-   `sw-tts-nlt.1`).
+   "muppet", TTS candidates) — file beads/agents following the
+   model-implementation guide when reached (Qwen3-TTS under `sw-tts-nlt.1`).
 6. Before any Loom upgrade/fork serving change: refresh
    `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
    #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
@@ -255,7 +280,7 @@ cd /home/stella/media-hub-ws
 programs/br/bin/br show sw-dt8        # design bead + comments (closed)
 programs/br/bin/br show sw-fr2        # v0 implementation epic + milestones
 programs/br/bin/br show sw-gra        # ASR ladder epic + children
-programs/br/bin/br ready              # sw-fr2.3 (M2), sw-4fe, sw-gra.6-.10 (wave 2)
+programs/br/bin/br ready              # sw-fr2.3 (M2), sw-4fe, sw-gra.7-.10 (wave 2), sw-tts-nlt.2.4, sw-gra.12.5-.8
 
 # workspace: toolchain is workspace-local (programs/bin wrappers)
 cd sources/media-hub
@@ -276,14 +301,19 @@ gpu-lock run --owner <agent> --bead <id> --mode functional|benchmark -- <CMD...>
 
 See `docs/implementation-notes.md` for crate layout, wire details (§M0 and
 §M1 audio plane), CLI/exit codes, toolchain setup, live check results and
-deviations. Post-compaction state (2026-12-25): M0 (`sw-fr2.1`) closed @
+deviations. Post-compaction state (2026-12-26): M0 (`sw-fr2.1`) closed @
 media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed @ `3c86738` + fixes `c8ccd91`
 (content prebuffer/playback ring/underrun counter) + docs `fa83815` (VOID
-loopback clean); 90 tests pass via `./scripts/ci.sh`; wave-1 ASR port
-(`sw-gra.1`–`.5`) closed by `port1` and independently verified by lead,
-`sources/qwen3-asr-loom` @ `17ff05d` pushed (`origin/main` synced); wave-2
-`sw-gra.6`–`.10` ready; root provenance (`docs/setup.md`, `workspace.toml`)
-committed and `/checkpoints/` gitignored (local weights never checked in).
+loopback clean); 90 tests pass via `./scripts/ci.sh`. All three model ports
+settled and synced: Qwen3-ASR-1.7B (`sw-gra.1`–`.5`, `.11`; `qwen3-asr-loom`
+@ `91ad1cb`), Granite 470M TurboCTC (`sw-gra.6`, `.12.1`–`.12.4`;
+`granite-speech-loom` @ `47fed02`), Qwen3-TTS-12Hz 1.7B (`sw-tts-nlt.1`,
+`.2.1`–`.2.3`; `qwen3-tts-loom` @ `c0f35bd`, GPU RTF 0.525/0.529/0.551,
+TTFA p50 289–299 ms, bit-exact PCM); future architecture pass
+`sw-tts-nlt.2.4` open P2; wave-2 `sw-gra.7`–`.10` and `sw-4fe` ready P2;
+no agents mid-flight, GPU 1 lock free. Root provenance (`docs/setup.md`,
+`workspace.toml`) committed and `/checkpoints/` gitignored (local weights
+never checked in); **next up: M2 (`sw-fr2.3`)**.
 System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.
