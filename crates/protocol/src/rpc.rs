@@ -244,6 +244,7 @@ pub mod methods {
     pub const AUDIO_PTT_STOP: &str = "audio.ptt.stop";
     pub const AUDIO_PTT_CANCEL: &str = "audio.ptt.cancel";
     pub const AUDIO_APPEND: &str = "audio.append";
+    pub const AUDIO_APPEND_PCM: &str = "audio.append_pcm";
     pub const AUDIO_CANCEL: &str = "audio.cancel";
     pub const MODELS_ROLES: &str = "models.roles";
     pub const MODELS_CATALOG: &str = "models.catalog";

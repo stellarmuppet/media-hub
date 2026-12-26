@@ -464,9 +464,13 @@ needed (not needed for this spike).
   push-to-talk voice loop: `audio.ptt.start`/`stop`/`cancel` (variable-length
   capture from the default source, max 30 s, mono 48 kHz WAV output),
   `audio.append` (append WAV audio to the active `tts.response` clip for
-  gapless streamed TTS, or start it), and `audio.cancel` (fade active blocking
-  clips and drop queued clips; PTT-cancels-speech). Engine gains
-  `append_or_play_samples`, `cancel_stream`, and `finish_record`.
+  gapless streamed TTS, or start it), `audio.append_pcm` (raw PCM16LE streams
+  through a persistent per-stream streaming resampler; state persists across
+  chunks so chunk boundaries are seamless — used by `talk`), and
+  `audio.cancel` (fade active blocking clips and drop queued clips;
+  PTT-cancels-speech). Engine gains `append_or_play_samples`,
+  `stream_has_active_clip`, `cancel_stream`, and `finish_record`. A cancelling
+  active clip is replaced rather than appended to on the next append.
 - CLI: `models status|catalog|voices list|register`, `asr listen --file WAV`,
   `tts say TEXT [--out WAV] [--play]`, and the POC `talk` TUI
   (`crates/cli/src/{models_cli,talk}.rs`). `talk` uses daemon audio RPCs for
@@ -476,8 +480,12 @@ needed (not needed for this spike).
   overrides; `--chat-workspace`/`--chat-session` supported). `--once-text` /
   `--once-file` run one non-interactive turn (global `--json` emits pure
   metrics JSON). POC config: `examples/poc-voice.toml`; GPU 1 model server
-  launcher: `scripts/poc-voice-servers.sh` (Granite ASR :18085 + Qwen3-TTS
-  CustomVoice :18084, wrapped in `tools/gpu-lock`, logs `.tmp/poc-voice/`).
+  launcher: `scripts/poc-voice-servers.sh` — one `loom-serve` on
+  `127.0.0.1:18084` hosting both Granite ASR and Qwen3-TTS CustomVoice via
+  two deployment documents that reference the cards with their presets
+  (`default` / `custom`); manual/demo serving does not use `tools/gpu-lock`
+  (automation agents wrap the script in `gpu-lock` themselves); logs/deploy
+  docs in `.tmp/poc-voice/`.
   TUI controls: Space/Enter toggle PTT, Esc cancel, `q`/Ctrl-C quit; PTT while
   speaking cancels playback and starts listening (half-duplex, no speech-onset
   VAD barge-in yet); gate-held replies print the offer text and full reply.
@@ -500,6 +508,19 @@ needed (not needed for this spike).
   TTS first 268 ms, **end-to-audio 2654 ms**, TTS total 5501 ms for 11.1 s
   audio, playback 11.1 s, cost $0.00062 (chat via OpenCode subprocess
   dominates; session has no token streaming in this adapter).
+- Fixes after first human trial (2026-12-26): (a) static burst at playback
+  start was caused by HTTP reads splitting PCM16 samples across chunks (chunk
+  files had odd byte lengths); `speak_stream` now carries an odd trailing byte
+  to the next chunk and `talk` appends raw aligned PCM via `audio.append_pcm`
+  with a persistent resampler (response-bus tap of a spoken reply: 8.57 s
+  active audio, peak 21,637/32,767, max adjacent jump 4,392 — clean);
+  (b) TUI newlines fell to the same column because terminal `raw` mode
+  disabled OPOST/ONLCR; raw input mode now uses `-icanon -echo -isig min 1
+  time 0` so output post-processing stays on; (c) one `loom-serve` now hosts
+  both models on :18084 (validated `/v1/models` + `/v1/status`: two ready
+  deployments; Granite 96.6 ms warm/first after load, Qwen3-TTS ttfa 271.4 ms
+  / total 2333 ms / rtf 0.503 on 4.64 s; `talk --once-text` chat 1003 ms,
+  end-to-audio 1293 ms, playback 7490 ms).
 - Live PTT through daemon (`audio.ptt.start` → 2 s → `audio.ptt.stop`):
   captured 96,256 frames (2.005 s) from the VOID headset mic into WAV; silent
   room ambient peak -68.7 dBFS (earlier 1.2 s attempt all-zero during stream

@@ -187,6 +187,11 @@ pub fn method_schemas() -> Vec<MethodSchema> {
             true,
         ),
         schema(
+            methods::AUDIO_APPEND_PCM,
+            "Append raw PCM16 audio to an active response stream clip with a persistent resampler (params: file, optional stream/class/sample_rate/channels)",
+            true,
+        ),
+        schema(
             methods::AUDIO_CANCEL,
             "Cancel the active response stream clip and queued clips (params: optional stream)",
             true,
@@ -250,7 +255,7 @@ mod tests {
                 .iter()
                 .filter(|m| m.name.starts_with("audio."))
                 .count(),
-            22
+            23
         );
         assert_eq!(
             schemas

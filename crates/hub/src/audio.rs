@@ -2,6 +2,7 @@
 //! behind a mutex, and in PipeWire mode the session thread + engine tick
 //! thread that bridge the engine with the real-time SPSC rings.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,6 +15,7 @@ use media_hub_audio::engine::{
     load_clip_stereo_48k, AudioEngine, AudioEngineConfig, ClipStatus, DuckRuleConfig,
     QUANTUM_SAMPLES,
 };
+use media_hub_audio::resample::Resampler;
 use media_hub_audio::signal_gen::{measure_db, simulated_source_frames};
 use media_hub_audio::wav::{write_wav_pcm16, WavData};
 use media_hub_audio::{AudioError, MonitorStatus, StreamClass};
@@ -64,8 +66,15 @@ pub struct RecordOutcome {
     pub bytes: u64,
 }
 
+struct StreamPcmResampler {
+    sample_rate: u32,
+    channels: u16,
+    resampler: Resampler,
+}
+
 pub struct AudioService {
     engine: Arc<Mutex<AudioEngine>>,
+    append_resamplers: Mutex<HashMap<String, StreamPcmResampler>>,
     startup: AudioStartupInfo,
     simulated: bool,
     stop: Arc<AtomicBool>,
@@ -107,6 +116,7 @@ impl AudioService {
                 };
                 Arc::new(Self {
                     engine,
+                    append_resamplers: Mutex::new(HashMap::new()),
                     startup,
                     simulated: false,
                     stop,
@@ -134,6 +144,7 @@ impl AudioService {
         let detail = engine.backend_info().detail.clone();
         Self {
             engine: Arc::new(Mutex::new(engine)),
+            append_resamplers: Mutex::new(HashMap::new()),
             startup: AudioStartupInfo {
                 requested_backend: requested.to_owned(),
                 backend: "simulated".to_owned(),
@@ -485,10 +496,126 @@ impl AudioService {
         })
     }
 
+    /// Append raw little-endian PCM16 audio to `stream` using a persistent
+    /// streaming resampler (state carried across chunks for gapless audio).
+    pub fn append_pcm(
+        &self,
+        file: &str,
+        stream: Option<&str>,
+        class: Option<StreamClass>,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Result<AppendOutcome, AudioError> {
+        if sample_rate == 0 || channels == 0 || channels > 8 {
+            return Err(AudioError::invalid(
+                "append_pcm: invalid sample_rate/channels",
+            ));
+        }
+        let raw = std::fs::read(file)
+            .map_err(|err| AudioError::io(format!("cannot read {file}: {err}")))?;
+        let frame_bytes = 2 * channels as usize;
+        if raw.is_empty() || raw.len() % frame_bytes != 0 {
+            return Err(AudioError::invalid(format!(
+                "append_pcm: {file} is not aligned PCM16 for {channels} channel(s)"
+            )));
+        }
+        let mut samples = Vec::with_capacity(raw.len() / 2);
+        for pair in raw.as_chunks::<2>().0 {
+            samples.push(i16::from_le_bytes(*pair) as f32 / 32768.0);
+        }
+        let stream_name = match stream {
+            Some(name) if !name.trim().is_empty() => name.trim().to_owned(),
+            _ => "tts.response".to_owned(),
+        };
+        let bare = stream_name
+            .strip_prefix("stream:")
+            .unwrap_or(&stream_name)
+            .to_owned();
+        let stream_ref = format!("stream:{bare}");
+        let active = {
+            let engine = self.lock_engine();
+            engine.stream_has_active_clip(&stream_name)
+        };
+        let mut resampled = Vec::new();
+        {
+            let mut resamplers = self
+                .append_resamplers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !active {
+                resamplers.remove(&stream_ref);
+            }
+            let state =
+                resamplers
+                    .entry(stream_ref.clone())
+                    .or_insert_with(|| StreamPcmResampler {
+                        sample_rate,
+                        channels,
+                        resampler: Resampler::new(sample_rate, 48_000, channels),
+                    });
+            if state.sample_rate != sample_rate || state.channels != channels {
+                state.sample_rate = sample_rate;
+                state.channels = channels;
+                state.resampler = Resampler::new(sample_rate, 48_000, channels);
+            }
+            state.resampler.process(&samples, &mut resampled);
+        }
+        let mut stereo = Vec::new();
+        if channels == 1 {
+            stereo.reserve(resampled.len() * 2);
+            for sample in resampled {
+                stereo.push(sample);
+                stereo.push(sample);
+            }
+        } else if channels == 2 {
+            stereo = resampled;
+        } else {
+            let channel_count = channels as usize;
+            for frame in resampled.chunks_exact(channel_count) {
+                stereo.push(frame[0]);
+                stereo.push(frame[1]);
+            }
+        }
+        if stereo.is_empty() {
+            return Ok(AppendOutcome {
+                stream: stream_ref,
+                file: file.to_owned(),
+                frames: 0,
+                duration_ms: 0,
+                appended: active,
+            });
+        }
+        let (request, appended) = {
+            let mut engine = self.lock_engine();
+            engine.append_or_play_samples(&stream_name, class, stereo, false)?
+        };
+        Ok(AppendOutcome {
+            stream: request.stream,
+            file: file.to_owned(),
+            frames: request.frames,
+            duration_ms: request.duration_ms,
+            appended,
+        })
+    }
+
     /// Cancel active blocking clips (and queued clips) for a stream (or all).
     pub fn cancel(&self, stream: Option<&str>) -> u32 {
-        let mut engine = self.lock_engine();
-        engine.cancel_stream(stream)
+        let cancelled = {
+            let mut engine = self.lock_engine();
+            engine.cancel_stream(stream)
+        };
+        let mut resamplers = self
+            .append_resamplers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match stream {
+            Some(raw) => {
+                let bare = raw.trim().strip_prefix("stream:").unwrap_or(raw.trim());
+                resamplers.remove(&format!("stream:{bare}"));
+            }
+            None => resamplers.clear(),
+        }
+        cancelled
     }
 
     pub fn monitor_start(&self, source: Option<&str>) -> Result<MonitorStatus, AudioError> {

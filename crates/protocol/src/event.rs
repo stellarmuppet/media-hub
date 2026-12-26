@@ -28,6 +28,7 @@ pub const KIND_AUDIO_PTT_START: &str = "audio.ptt.start";
 pub const KIND_AUDIO_PTT_STOP: &str = "audio.ptt.stop";
 pub const KIND_AUDIO_PTT_CANCEL: &str = "audio.ptt.cancel";
 pub const KIND_AUDIO_APPEND: &str = "audio.append";
+pub const KIND_AUDIO_APPEND_PCM: &str = "audio.append_pcm";
 pub const KIND_AUDIO_CANCEL: &str = "audio.cancel";
 
 /// One typed event in the hub event log and on the `event` notification stream.

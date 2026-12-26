@@ -206,6 +206,16 @@ Locked / decided for v0:
   [`docs/goals/qwen3-tts-port.md`](../goals/qwen3-tts-port.md). Follow-up
   beads for Kokoro-82M/Chatterbox/etc. TTS candidates and 0.6B variant still
   to be filed; final companion voice selection remains human-open.
+- **Voice POC serving notes (2026-12-26, user):** manual/demo serving does
+  not use `tools/gpu-lock` (that lock is only for automation agents;
+  `scripts/poc-voice-servers.sh` runs a single `loom-serve` on :18084 hosting
+  Granite ASR + Qwen3-TTS CustomVoice via deployment documents referencing the
+  cards with presets `default`/`custom`; agents wrap the script themselves).
+  `talk` streams aligned PCM16 chunks into `audio.append_pcm` (persistent
+  streaming resampler, fixes static); TUI raw input preserves OPOST/ONLCR
+  (fixes newlines). Latest live single-server POC numbers: Granite 96.6 ms
+  warm/first, TTS ttfa 271 ms / rtf 0.503, once-text chat 1003 ms /
+  end-to-audio 1293 ms.
 - **Voice POC decisions (2026-12-26, user):** chat for the POC is an
   OpenRouter model through an **OpenCode session** (no new resident LLM ports;
   local Qwen4/Qwen3-Coder chat can follow once the voice plane is solid);
@@ -259,8 +269,9 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 ## Next steps
 
 1. **M2 (`sw-fr2.3`) in progress — try the voice POC** (`sw-fr2.3.1`):
-   `scripts/poc-voice-servers.sh` (Granite ASR :18085 + Qwen3-TTS :18084 under
-   `gpu-lock`), `media-hub --config examples/poc-voice.toml serve`, then
+   `scripts/poc-voice-servers.sh` (one `loom-serve` on :18084 with Granite ASR
+   + Qwen3-TTS; manual serving, no `gpu-lock` needed),
+   `media-hub --config examples/poc-voice.toml serve`, then
    `media-hub --config examples/poc-voice.toml talk` (Space/Enter PTT, Esc
    cancel, q quit) or `--json talk --once-text "..."`. Chat uses OpenCode with
    `openrouter/~deepseek/deepseek-v4-flash-latest` (configurable); persona at
@@ -334,10 +345,11 @@ TTFA p50 289–299 ms, bit-exact PCM); future architecture pass
 no agents mid-flight, GPU 1 lock free. Root provenance (`docs/setup.md`,
 `workspace.toml`) committed and `/checkpoints/` gitignored (local weights
 never checked in). **M2 model plane + voice POC live (2026-12-26)**: `talk`
-PTT TUI, OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, daemon
-`audio.ptt.*`/`audio.append`/`audio.cancel`; chat subprocess latency dominates
-end-to-audio (1.5-2.65 s measured); next: feel-test the POC, then finish
-remaining M2 pieces / start M3 (`sw-fr2.4`).
+PTT TUI, OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, one
+`loom-serve` with both models on :18084, daemon
+`audio.ptt.*`/`audio.append`/`audio.append_pcm`/`audio.cancel`; chat
+subprocess latency dominates end-to-audio (1.0-2.3 s measured); next:
+feel-test the POC, then finish remaining M2 pieces / start M3 (`sw-fr2.4`).
 System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.

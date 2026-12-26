@@ -996,7 +996,17 @@ impl AudioEngine {
         }
         let stream_ref = format!("stream:{bare}");
         let frames = (samples.len() / 2) as u64;
-        if let Some(clip) = self.active.get_mut(&stream_ref) {
+        let cancelling = self
+            .active
+            .get(&stream_ref)
+            .is_some_and(|clip| clip.cancel_after_fade || clip.fade.is_some());
+        if cancelling {
+            if let Some(clip) = self.active.remove(&stream_ref) {
+                if clip.clip_id != 0 {
+                    self.clip_status.insert(clip.clip_id, ClipStatus::Cancelled);
+                }
+            }
+        } else if let Some(clip) = self.active.get_mut(&stream_ref) {
             if clip.clip_id == 0 {
                 return Err(AudioError::invalid(
                     "cannot append to the content sink stream",
@@ -1025,6 +1035,17 @@ impl AudioEngine {
         }
         let request = self.play_samples(bare, class, samples, urgent)?;
         Ok((request, false))
+    }
+
+    /// Whether `stream` currently has an active clip.
+    pub fn stream_has_active_clip(&self, stream: &str) -> bool {
+        let bare = stream
+            .trim()
+            .strip_prefix("stream:")
+            .unwrap_or(stream.trim());
+        self.active
+            .get(&format!("stream:{bare}"))
+            .is_some_and(|clip| !clip.cancel_after_fade && clip.fade.is_none())
     }
 
     /// Cancel the active blocking clip(s) for `stream` (or all blocking clips

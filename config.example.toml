@@ -43,16 +43,15 @@ release_ms = 400
 [models]
 # endpoint = "unix:/run/user/1000/loom.sock"  # or "http://127.0.0.1:8080"
 # Voice POC spike: see examples/poc-voice.toml (OpenCode/OpenRouter chat,
-# Granite live ASR on :18085, Qwen3-TTS CustomVoice on :18084).
+# Granite live ASR + Qwen3-TTS CustomVoice on one loom-serve :18084).
 # [models.roles.chat]
 # deployment = "companion"
 # options = { adapter = "opencode", model = "openrouter/~deepseek/deepseek-v4-flash-latest" }
+# One endpoint can host every role (single loom-serve with repeated --model).
 # [models.roles.asr]
 # deployment = "ibm-granite/granite-speech-5.0-470m-turboctc"
-# endpoint = "http://127.0.0.1:18085"
 # [models.roles.tts]
 # deployment = "Qwen/Qwen3-TTS-12Hz-1.7B"
-# endpoint = "http://127.0.0.1:18084"
 # preset = "custom"
 # options = { voice = "ryan", instructions = "Dry and sarcastic.", seed = 0 }
 

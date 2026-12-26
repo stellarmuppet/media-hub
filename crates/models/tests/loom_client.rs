@@ -215,7 +215,9 @@ fn transcription_multipart_and_speech_stream() {
                             b"HTTP/1.1 200 OK\r\nContent-Type: audio/pcm;rate=24000;channels=1\r\nTransfer-Encoding: chunked\r\n\r\n",
                         )
                         .unwrap();
-                    for part in [b"abcd".as_slice(), b"efgh".as_slice()] {
+                    // Deliberately split a PCM16 sample across HTTP chunks
+                    // ("abc" + "defgh"): the client must carry the odd byte.
+                    for part in [b"abc".as_slice(), b"defgh".as_slice()] {
                         let chunk = format!("{:x}\r\n", part.len());
                         stream.write_all(chunk.as_bytes()).unwrap();
                         stream.write_all(part).unwrap();
@@ -250,10 +252,21 @@ fn transcription_multipart_and_speech_stream() {
         seed: Some(0),
         speed: None,
     };
-    let (pcm, result) = client.speak_all(&request).unwrap();
+    let mut pcm = Vec::new();
+    let mut chunk_lengths = Vec::new();
+    let result = client
+        .speak_stream(&request, &mut |chunk| {
+            chunk_lengths.push(chunk.len());
+            pcm.extend_from_slice(chunk);
+        })
+        .unwrap();
     assert_eq!(pcm, b"abcdefgh");
     assert_eq!(result.bytes, 8);
-    assert_eq!(result.chunks, 2);
+    assert!(
+        chunk_lengths.iter().all(|len| len % 2 == 0),
+        "{chunk_lengths:?}"
+    );
+    assert_eq!(chunk_lengths.iter().sum::<usize>(), 8);
     server.finish();
 }
 

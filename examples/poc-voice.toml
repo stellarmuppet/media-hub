@@ -4,10 +4,11 @@
 #   media-hub --config examples/poc-voice.toml serve      # audio plane + RPC
 #   media-hub --config examples/poc-voice.toml talk       # PTT TUI
 #
-# Model servers (Granite ASR on :18085, Qwen3-TTS on :18084) are started by
-# scripts/poc-voice-servers.sh. Chat uses an OpenCode session with an
-# OpenRouter model; the companion persona is <chat workspace>/AGENTS.md
-# (created on first run if absent).
+# One loom-serve on :18084 hosts both Granite ASR and Qwen3-TTS CustomVoice;
+# start it with scripts/poc-voice-servers.sh (manual/demo serving, no
+# gpu-lock required). Chat uses an OpenCode session with an OpenRouter model;
+# the companion persona is <chat workspace>/AGENTS.md (created on first run
+# if absent).
 
 [audio]
 backend = "auto"
@@ -24,11 +25,9 @@ options = { adapter = "opencode", model = "openrouter/~deepseek/deepseek-v4-flas
 
 [models.roles.asr]
 deployment = "ibm-granite/granite-speech-5.0-470m-turboctc"
-endpoint = "http://127.0.0.1:18085"
 options = { language = "English" }
 
 [models.roles.tts]
 deployment = "Qwen/Qwen3-TTS-12Hz-1.7B"
-endpoint = "http://127.0.0.1:18084"
 preset = "custom"
 options = { voice = "ryan", instructions = "Dry and sarcastic.", seed = 0 }

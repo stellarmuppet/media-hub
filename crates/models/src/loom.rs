@@ -236,19 +236,35 @@ impl LoomClient {
         let mut first_chunk_ms = None;
         let mut bytes = 0u64;
         let mut chunks = 0usize;
+        let mut carry: Option<u8> = None;
         let mut buf = [0u8; 8192];
         loop {
             let n = std::io::Read::read(&mut stream, &mut buf).map_err(HttpError::Io)?;
             if n == 0 {
                 break;
             }
-            if first_chunk_ms.is_none() {
-                first_chunk_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-            }
-            chunks += 1;
             bytes += n as u64;
-            on_chunk(&buf[..n]);
+            // PCM16 chunks must stay sample-aligned: carry a trailing odd byte
+            // into the next read rather than emitting a split sample.
+            let mut aligned = Vec::with_capacity(n + 1);
+            if let Some(prev) = carry.take() {
+                aligned.push(prev);
+            }
+            aligned.extend_from_slice(&buf[..n]);
+            if aligned.len() % 2 == 1 {
+                carry = aligned.pop();
+            }
+            if !aligned.is_empty() {
+                if first_chunk_ms.is_none() {
+                    first_chunk_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+                }
+                chunks += 1;
+                on_chunk(&aligned);
+            }
         }
+        // A trailing odd byte cannot form a PCM16 sample; valid streams never
+        // produce one, so drop it rather than emit a misaligned chunk.
+        let _ = carry;
         let total_ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(SpeechStreamResult {
             first_chunk_ms: first_chunk_ms.unwrap_or(total_ms),

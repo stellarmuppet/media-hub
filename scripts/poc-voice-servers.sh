@@ -1,24 +1,19 @@
 #!/usr/bin/env bash
-# Start the local GPU 1 model servers for the voice POC spike:
-#   Qwen3-TTS (CustomVoice preset, :18084) and Granite Speech (ASR, :18085).
-# Runs under the workspace GPU 1 exclusive lock (tools/gpu-lock); Ctrl-C stops
-# both servers and releases the lock. Run from anywhere.
+# Start ONE local loom-serve for the voice POC spike:
+#   Granite Speech ASR + Qwen3-TTS 1.7B CustomVoice on GPU 1, port 18084.
+#
+# Manual/demo serving does not use tools/gpu-lock (that lock is only for
+# automation agents so they don't step on each other). Automation that needs
+# the exclusive lock can wrap this script itself:
+#   tools/gpu-lock run --owner <agent> --bead <id> --mode functional -- \
+#       sources/media-hub/scripts/poc-voice-servers.sh
+#
+# Ctrl-C stops the server. Logs and generated deployment documents live in
+# <workspace>/.tmp/poc-voice/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-SELF="$0"
-
-if [ "${1:-}" != "--inner" ]; then
-    exec "$ROOT/tools/gpu-lock" run \
-        --owner "${GPU_LOCK_OWNER:-human}" \
-        --bead "${GPU_LOCK_BEAD:-sw-fr2.3.1}" \
-        --mode functional \
-        -- "$SELF" --inner "$@"
-fi
-shift
-
-TTS_PORT="${TTS_PORT:-18084}"
-ASR_PORT="${ASR_PORT:-18085}"
+PORT="${POC_VOICE_PORT:-18084}"
 BIN="${LOOM_BIN_DIR:-/home/stella/workspace/venvs/hrx-serve/bin}"
 TTS_DIR="$ROOT/sources/qwen3-tts-loom"
 ASR_DIR="$ROOT/sources/granite-speech-loom"
@@ -26,9 +21,8 @@ LOG_DIR="$ROOT/.tmp/poc-voice"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --tts-port) TTS_PORT="$2"; shift 2 ;;
-        --asr-port) ASR_PORT="$2"; shift 2 ;;
-        *) echo "unknown argument: $1" >&2; exit 2 ;;
+        --port) PORT="$2"; shift 2 ;;
+        *) echo "unknown argument: $1 (try --port N)" >&2; exit 2 ;;
     esac
 done
 
@@ -44,62 +38,75 @@ if [ ! -e "$ASR_DIR/model.safetensors" ]; then
     echo "missing $ASR_DIR/model.safetensors (Granite checkpoint symlink)" >&2
     exit 1
 fi
-if [ ! -e "$ROOT/tools/gpu-lock" ]; then
-    echo "missing $ROOT/tools/gpu-lock" >&2
+if curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/status" >/dev/null 2>&1; then
+    echo "a Loom server is already listening on 127.0.0.1:$PORT; stop it or pass --port" >&2
     exit 1
 fi
 mkdir -p "$LOG_DIR"
 
-TTS_PID=""
-ASR_PID=""
+# One loom-serve hosts both deployments (one card per preset via deployment
+# documents). The deployment names match the model ids the hub sends.
+cat >"$LOG_DIR/deploy-granite.json" <<EOF
+{
+  "name": "ibm-granite/granite-speech-5.0-470m-turboctc",
+  "model": {
+    "path": "$ASR_DIR/model.json",
+    "preset": "default"
+  },
+  "definition": {"kind": "recognition"}
+}
+EOF
+cat >"$LOG_DIR/deploy-tts.json" <<EOF
+{
+  "name": "Qwen/Qwen3-TTS-12Hz-1.7B",
+  "model": {
+    "path": "$TTS_DIR/model.json",
+    "preset": "custom"
+  },
+  "definition": {"kind": "speech"}
+}
+EOF
+
+PID=""
 cleanup() {
     trap - EXIT INT TERM
-    [ -n "$TTS_PID" ] && kill "$TTS_PID" 2>/dev/null || true
-    [ -n "$ASR_PID" ] && kill "$ASR_PID" 2>/dev/null || true
+    [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
     wait 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
-echo "starting Qwen3-TTS on 127.0.0.1:$TTS_PORT (log $LOG_DIR/tts.log)"
-(
-    cd "$TTS_DIR"
-    exec "$BIN/loom-serve" --device=amdgpu://1 --pool_backing=elastic \
-        --memory_bytes=10gib --workers=8 --model=model.json --preset=custom \
-        --listen="127.0.0.1:$TTS_PORT"
-) >"$LOG_DIR/tts.log" 2>&1 &
-TTS_PID=$!
+echo "starting one loom-serve on 127.0.0.1:$PORT (Granite ASR + Qwen3-TTS CustomVoice)"
+echo "  log: $LOG_DIR/serve.log"
+"$BIN/loom-serve" --device=amdgpu://1 --pool_backing=elastic --memory_bytes=12gib \
+    --workers=8 \
+    --model="$LOG_DIR/deploy-granite.json" \
+    --model="$LOG_DIR/deploy-tts.json" \
+    --listen="127.0.0.1:$PORT" >"$LOG_DIR/serve.log" 2>&1 &
+PID=$!
 
-echo "starting Granite Speech ASR on 127.0.0.1:$ASR_PORT (log $LOG_DIR/asr.log)"
-(
-    cd "$ASR_DIR"
-    exec "$BIN/loom-serve" --device=amdgpu://1 --pool_backing=elastic \
-        --memory_bytes=2gib --workers=8 --model=model.json --preset=default \
-        --listen="127.0.0.1:$ASR_PORT"
-) >"$LOG_DIR/asr.log" 2>&1 &
-ASR_PID=$!
+for i in $(seq 1 300); do
+    if ! kill -0 "$PID" 2>/dev/null; then
+        echo "loom-serve exited before becoming ready; last log lines:" >&2
+        tail -n 30 "$LOG_DIR/serve.log" >&2 || true
+        exit 1
+    fi
+    STATUS="$(curl -fsS -m 2 "http://127.0.0.1:$PORT/v1/status" 2>/dev/null || true)"
+    if echo "$STATUS" | grep -q '"registration":"failed"'; then
+        echo "model registration failed; last log lines:" >&2
+        tail -n 40 "$LOG_DIR/serve.log" >&2 || true
+        exit 1
+    fi
+    READY_COUNT="$(echo "$STATUS" | grep -o '"registration":"ready"' | wc -l || true)"
+    if [ "${READY_COUNT:-0}" -ge 2 ]; then
+        echo "loom-serve ready at http://127.0.0.1:$PORT (Granite ASR, Qwen3-TTS CustomVoice); Ctrl-C to stop"
+        break
+    fi
+    if [ "$i" -eq 300 ]; then
+        echo "timed out waiting for loom-serve; last log lines:" >&2
+        tail -n 30 "$LOG_DIR/serve.log" >&2 || true
+        exit 1
+    fi
+    sleep 0.5
+done
 
-wait_ready() {
-    local name="$1" url="$2" pid="$3" log="$LOG_DIR/$4.log"
-    local i
-    for i in $(seq 1 300); do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            echo "$name exited before becoming ready; last log lines:" >&2
-            tail -n 30 "$log" >&2 || true
-            exit 1
-        fi
-        if curl -fsS -m 2 "$url/v1/status" 2>/dev/null | grep -q '"registration":"ready"'; then
-            echo "$name ready at $url"
-            return 0
-        fi
-        sleep 0.5
-    done
-    echo "$name did not become ready within 150 s; last log lines:" >&2
-    tail -n 30 "$log" >&2 || true
-    exit 1
-}
-
-wait_ready "Qwen3-TTS" "http://127.0.0.1:$TTS_PORT" "$TTS_PID" "tts"
-wait_ready "Granite ASR" "http://127.0.0.1:$ASR_PORT" "$ASR_PID" "asr"
-
-echo "model servers ready (GPU 1 lock held by this script); Ctrl-C to stop"
-wait
+wait "$PID"

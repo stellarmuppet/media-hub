@@ -151,6 +151,49 @@ async fn ptt_append_cancel_roundtrip_simulated() {
     .unwrap();
     assert!(cancelled.cancelled >= 1);
 
+    // Streaming raw PCM16 (24 kHz mono) append keeps resampler state across
+    // chunks; the second chunk appends to the active clip.
+    let raw_all: Vec<i16> = sine_tone(440.0, 24_000, 4_800, 1, 0.2)
+        .iter()
+        .map(|v| (v * 32767.0) as i16)
+        .collect();
+    let all_bytes: Vec<u8> = raw_all.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let (part1, part2) = all_bytes.split_at(4_000);
+    let pcm1 = tmp.path().join("part1.pcm");
+    let pcm2 = tmp.path().join("part2.pcm");
+    std::fs::write(&pcm1, part1).unwrap();
+    std::fs::write(&pcm2, part2).unwrap();
+    let first_pcm: AppendResult = call(
+        &mut client,
+        methods::AUDIO_APPEND_PCM,
+        Some(json!({"file": pcm1.display().to_string(), "stream": "tts.response", "class": "response", "sample_rate": 24000, "channels": 1})),
+    )
+    .await
+    .unwrap();
+    assert!(!first_pcm.appended);
+    assert!(first_pcm.frames > 1_900, "{}", first_pcm.frames);
+    let second_pcm: AppendResult = call(
+        &mut client,
+        methods::AUDIO_APPEND_PCM,
+        Some(json!({"file": pcm2.display().to_string(), "stream": "tts.response", "class": "response", "sample_rate": 24000, "channels": 1})),
+    )
+    .await
+    .unwrap();
+    assert!(second_pcm.appended);
+    assert!(
+        first_pcm.frames + second_pcm.frames > 9_400,
+        "{}",
+        first_pcm.frames + second_pcm.frames
+    );
+    let cancelled: CancelResult = call(
+        &mut client,
+        methods::AUDIO_CANCEL,
+        Some(json!({"stream": "tts.response"})),
+    )
+    .await
+    .unwrap();
+    assert!(cancelled.cancelled >= 1);
+
     // Clean shutdown.
     let _ = client.call(methods::SYSTEM_SHUTDOWN, None).await.unwrap();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;

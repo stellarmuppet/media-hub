@@ -389,6 +389,23 @@ pub struct AppendParams {
     pub class: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppendPcmParams {
+    /// Path to a file containing raw little-endian PCM16 samples (no header).
+    pub file: String,
+    #[serde(default)]
+    pub stream: Option<String>,
+    #[serde(default)]
+    pub class: Option<String>,
+    /// Input sample rate (default 24000).
+    #[serde(default)]
+    pub sample_rate: Option<u32>,
+    /// Input channel count (default 1).
+    #[serde(default)]
+    pub channels: Option<u16>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CancelParams {

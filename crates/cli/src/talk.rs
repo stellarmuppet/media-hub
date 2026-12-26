@@ -5,7 +5,6 @@
 //! PCM -> hub audio plane `append` to `tts.response` (gapless). The same
 //! pipeline is available non-interactively with `--once-file` / `--once-text`.
 
-use crate::models_cli::write_pcm16_wav;
 use clap::Args;
 use media_hub_hub::models::registry_from_config;
 use media_hub_hub::{Config, RuntimePaths};
@@ -458,14 +457,16 @@ async fn rpc_ptt_cancel(paths: &RuntimePaths, id: u64) -> Result<PttCancelResult
     call_rpc(paths, methods::AUDIO_PTT_CANCEL, Some(json!({"id": id}))).await
 }
 
-async fn rpc_append(paths: &RuntimePaths, file: &Path) -> Result<AppendResult, String> {
+async fn rpc_append_pcm(paths: &RuntimePaths, file: &Path) -> Result<AppendResult, String> {
     call_rpc(
         paths,
-        methods::AUDIO_APPEND,
+        methods::AUDIO_APPEND_PCM,
         Some(json!({
             "file": file.display().to_string(),
             "stream": "tts.response",
             "class": "response",
+            "sample_rate": 24000,
+            "channels": 1,
         })),
     )
     .await
@@ -574,9 +575,9 @@ fn spawn_tts_worker(
                 if first_chunk_ms.is_none() {
                     first_chunk_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                 }
-                let file = turn_dir.join(format!("chunk-{chunk_index:03}.wav"));
+                let file = turn_dir.join(format!("chunk-{chunk_index:03}.pcm"));
                 chunk_index += 1;
-                if write_pcm16_wav(&file, 24_000, chunk).is_ok() {
+                if fs::write(&file, chunk).is_ok() {
                     let notify = if chunk_index == 1 {
                         first_chunk_ms
                     } else {
@@ -900,7 +901,7 @@ fn run_tui(
                     }
                     if let TuiState::Speaking { turn_requested, .. } = &state {
                         let turn_requested = *turn_requested;
-                        match rt.block_on(rpc_append(paths, &file)) {
+                        match rt.block_on(rpc_append_pcm(paths, &file)) {
                             Ok(result) => {
                                 if playback_started.is_none() {
                                     playback_started = Some(Instant::now());
@@ -1085,7 +1086,7 @@ fn run_once(
                 if let Some(ms) = first_chunk_ms {
                     metrics.tts_ttfa_ms = Some(ms);
                 }
-                let result = rt.block_on(rpc_append(paths, &file))?;
+                let result = rt.block_on(rpc_append_pcm(paths, &file))?;
                 if playback_started.is_none() {
                     playback_started = Some(Instant::now());
                     metrics.end_to_first_audio_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
@@ -1152,12 +1153,16 @@ impl RawMode {
             if saved.is_empty() {
                 continue;
             }
+            // Keep output processing (OPOST/ONLCR) enabled so newlines return
+            // to column 0; only disable canonical input, echo, and ISIG.
             let status = Command::new("stty")
-                .args(["-F", device, "raw", "-echo"])
+                .args([
+                    "-F", device, "-icanon", "-echo", "-isig", "min", "1", "time", "0",
+                ])
                 .status()
                 .map_err(|err| format!("failed to set raw mode: {err}"))?;
             if !status.success() {
-                last_error = format!("stty raw failed on {device}");
+                last_error = format!("stty raw input failed on {device}");
                 continue;
             }
             return Ok(Self {
