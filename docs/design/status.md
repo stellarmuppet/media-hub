@@ -1,11 +1,12 @@
 # media-hub design status and resume notes
 
-Living snapshot (updated 2026-12-26). Keep short; update after each working
+Living snapshot (updated 2026-12-27). Keep short; update after each working
 session. Main docs: [high-level design](high-level-design.md) (**accepted v0**,
 `sw-dt8`), [ADRs](adr/README.md), [ASR options and latency](asr-options-and-latency.md),
 [model/prior survey](model-and-prior-survey.md),
 [Loom serving analysis](../analysis/loom-audio-serving-surface.md),
 [Loom upstream WIP inventory](../analysis/loom-upstream-wip-inventory.md),
+[streaming audio plan](streaming-audio.md), [audio endpointing research](audio-endpointing-research.md), [web runbook](runbook-web.md),
 [model-implementation guide](../guides/model-implementation-guide.md),
 [Qwen3-ASR port goal prompt](../goals/qwen3-asr-1.7b-port.md).
 
@@ -13,7 +14,7 @@ session. Main docs: [high-level design](high-level-design.md) (**accepted v0**,
 
 **Design v0 is accepted** (2026-12-25, `sw-dt8`): review answers are folded
 into `high-level-design.md` (§6 is the resolution log); changed/added decisions
-are [ADR-0001..0007](adr/README.md).
+are [ADR-0001..0008](adr/README.md) (ADR-0008 amends streaming/D4/D15).
 
 Locked / decided for v0:
 
@@ -29,9 +30,14 @@ Locked / decided for v0:
 - **D14:** model ports target **both gfx11 and x86-64 CPU** (`--device=task`)
   unless a documented infeasibility is human-approved; CPU is the oracle;
   latency budget applies to W7900.
-- **D6/D15 (ADR-0002):** deterministic local preprocessing gates + classic
-  fallbacks are the baseline (may ship alone); learned decision models layer
-  on top; **no hot-mic streaming to models** — only gated segmented utterances.
+- **D6/D15 (ADR-0002, amended by ADR-0008 2026-12-27):** deterministic local
+  preprocessing gates + classic fallbacks baseline (may ship alone); learned
+  decision models layer on top. No idle/always-on hot-mic to remote/chat/LLM;
+  an explicit bounded tap/wake window may stream mic audio to local hub
+  streaming recognition/observation models; final transcript of record stays
+  full-context (cold or half-streamed) at commit; no user-visible partial
+  captions by default. Prior guidance avoiding streaming audio / independent
+  wire protocol is obsolete.
 - **D16 (ADR-0003):** wake word **"muppet"**, hub-side local CPU Loom analyzer
   (phrase feasibility checked early M4); PTT first (M3); conversation windows
   (linger, VAD-segmented utterances, idle/"stop" closes) tuned by feel.
@@ -59,6 +65,13 @@ Locked / decided for v0:
   policy tuning, smaller-machine specs, v1 languages, media content tap.
 
 **Beads** (workspace `.beads/`, `programs/br/bin/br` / `sw-agent beads`):
+- **Epic `sw-aw7` — Streaming audio back-plane: `loom-serve-voice` reference
+  server + half-streaming ASR** — `.1` protocol shell + fixture server
+  (P1 ready), `.2` Moonshine Streaming Tiny backend (P1, ←`.1`), `.3` hub
+  streaming role + Tap-to-Start policy spike (P1, ←`.1`,`.2`), `.4` upstream
+  alignment consult (P2, ←`.3`), `.5` Granite half-streaming (P1, ←`.1`),
+  `.6` Qwen3-ASR half-streaming + default-ASR TTFT eval (P1, ←`.1`), `.7`
+  streaming model fan-out (P2, ←`.3`). Plan `docs/design/streaming-audio.md`.
 - **Epic `sw-3g9` — Qwen4-35B-A3B native-FP8 C++ Loom port (GPU 1 primary
   LLM)** — `.1` foundation (ready), `.2` FP8/host bank/MRU expert cache/PLE
   paging, `.3` forward core, `.4` text ABI 2/chat/reasoning/tools/card, `.5`
@@ -224,6 +237,27 @@ Locked / decided for v0:
   (fixes newlines). Latest live single-server POC numbers: Granite 96.6 ms
   warm/first, TTS ttfa 271 ms / rtf 0.503, once-text chat 1003 ms /
   end-to-audio 1293 ms.
+- **Streaming audio back-plane = active direction (2026-12-27, ADR-0008,
+  epic `sw-aw7`):** new owned repo `stellarmuppet/loom-serve-voice`
+  (`sources/loom-serve-voice`, bootstrap `e8cf284`) as a reference streaming
+  voice server expected to be subsumed by upstream `loom-serve` (not a
+  permanent fork; upstream hrx-system conventions/build setup). Candidate
+  `loom.stream.v1` mirrors Loom native continuing recognition stream semantics
+  (credits/backpressure, explicit EOF, transcript revisions/finals, activity
+  intervals, per-stream stats, cancel) plus a proposed generic `observation`
+  score event (EOU/turn-complete/semantic-VAD/audio events); server emits
+  observations, hub/decision layer owns policy. Plan
+  `docs/design/streaming-audio.md`; repo docs `protocol.md`,
+  `upstream-alignment.md`, `spike.md`. First backend: existing Moonshine
+  Streaming Tiny Loom package (MIT, streaming incremental) via a minimal
+  continuing-input host, fixture backend first; model fan-out later.
+  **Half-streaming required** for Granite 470M and Qwen3-ASR-1.7B (feed
+  packets to encode/cache, fast final at commit); if latency hides well,
+  Qwen3-ASR becomes default ASR with Granite fast fallback, optimizing
+  time-to-first-token/audio. Align with upstream `#2056` `/v1/realtime` and
+  native stream contracts; consult lead on concrete design after prototype.
+  Tasks `sw-aw7.1`–`.7`; media/streaming models GPU 0 only (no `gpu-lock`);
+  GPU 1 / `qwen4-loom` dedicated to Qwen4.
 - **Qwen4-35B-A3B primary LLM port (epic `sw-3g9`, started 2026-12-27):**
   owned repo `sources/qwen4-loom` (`stellarmuppet/qwen4-loom` bootstrap
   `afe6d29`) for the publisher's native FP8 checkpoint + host-paged expert
@@ -342,54 +376,64 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-1. **Qwen4 port (epic `sw-3g9`, standalone agent ready)** — hand
-   `docs/goals/qwen4-port.md` to a standalone agent and start `sw-3g9.1`;
-   repo `sources/qwen4-loom` (`afe6d29` scaffold); checkpoints verified and
-   archived read-only; task chain `.1` foundation → `.2` native FP8/host bank/
-   MRU expert cache/PLE paging → `.3` forward core → `.4` text ABI 2/card →
+1. **Streaming audio back-plane (epic `sw-aw7`, active; ADR-0008)**:
+   - Start **`sw-aw7.1`** in `sources/loom-serve-voice`: implement
+     `loom.stream.v1` protocol shell + deterministic fixture backend +
+     conformance tests (Bazel/upstream conventions, `./scripts/ci.sh`).
+   - Then **`.2`** Moonshine Streaming Tiny continuing-input backend via a
+     minimal host reusing Loom native recognition stream semantics (GPU 0
+     media card, no `gpu-lock`; CPU reference); **`.3`** media-hub streaming
+     recognition role + explicit Tap-to-Start deterministic policy spike
+     (Granite still final for the spike; minimal UI).
+   - **`.5`** Granite 470M and **`.6`** Qwen3-ASR-1.7B half-streaming modes
+     (continuing audio encode/cache, fast final at commit) can proceed after
+     `.1` in their model repos; evaluate Qwen3-ASR as default ASR with
+     Granite fast fallback optimizing time-to-first-token/audio.
+   - **`.4`** upstream alignment consult (`hrx-system #2056` `/v1/realtime`
+     + native stream contract) once `.3` prototype exists; **`.7`** model/EOU
+     fan-out (Parakeet EOU / Kyutai / EOU score sources) later.
+2. **Qwen4 port (epic `sw-3g9`, standalone agent active on GPU 1 —
+   DO NOT TOUCH `sources/qwen4-loom` until it is time to review)** — repo
+   `sources/qwen4-loom`; checkpoints/archives read-only; goal prompt
+   `docs/goals/qwen4-port.md`; task chain `.1` foundation → `.2` native FP8/
+   host bank/MRU cache/PLE paging → `.3` forward core → `.4` text ABI 2/card →
    `.5` validation gate; `.6` DFlash2/MTP, `.7` optimization, `.8` media-hub
-   integration follow. GPU 1 single-card under `gpu-lock`; vision/TP out of
-   scope.
-2. **Primary web surface (epic `sw-0jb`; plan `docs/design/web-surface.md`)**:
-   `.1` shared voice pipeline, `.2` hub listener/WS subset, `.3` SPA/PWA
-   shell, `.4` audio engine/waveforms/controls/PTT·cancel, `.5` multimodal
-   attachment pipeline are **closed 2026-12-27** (media-hub commits
-   `8846d9d`, `8e78c95`, `ab9bdb5`, `3c1ac86`, `bee36ce`, `f088e19`; live
-   validation in `docs/implementation-notes.md`). `.8` **closed**: runbook
-   `docs/runbook-web.md` + helper tested; Tailscale Serve HTTPS enabled
-   (`sudo tailscale serve --bg --https=443 http://127.0.0.1:8787`, tailnet-only
-   proxy); full desktop PTT over `https://muppet1.tail6888d4.ts.net/` passed
-   (WSS/HTTPS, 0 browser errors); **user validated desktop + mobile direct
-   and installed PWA**; phone/cellular-specific timings not separately
-   recorded. User-noted slight TTS mispronunciations recorded as TTS
-   model/voice quality follow-up (`sw-tts-nlt.3`), not app bug. Next codec:
-   `.6` Opus-over-WS; `.7` deferred WebRTC spike stays P3.
-   `scripts/poc-voice-web.sh [--tailscale]` starts GPU 0 Loom + hub serve and
-   prints local/Tailscale URLs (manual use, no `gpu-lock`).
-3. **M2 (`sw-fr2.3`) in progress — voice POC live** (`sw-fr2.3.1` closed):
+   chat/web integration follow. GPU 1 single-card under `gpu-lock`; vision/TP
+   out of scope.
+3. **Primary web surface (epic `sw-0jb`; plan `docs/design/web-surface.md`,
+   runbook `docs/runbook-web.md`) — closed through validation 2026-12-27**
+   (media-hub commits through `ec6056d`): `.1` shared voice pipeline, `.2`
+   hub listener/WS subset, `.3` SPA/PWA shell, `.4` audio engine/waveforms/
+   controls/PTT·cancel, `.5` multimodal attachments, `.8` Tailscale Serve
+   HTTPS runbook + desktop HTTPS/WSS validation + **user validation on
+   desktop/mobile direct and installed PWA**. TTS mispronunciations deferred
+   as model/voice quality follow-up (`sw-tts-nlt.3`). Remaining: `.6`
+   Opus-over-WS, `.7` deferred WebRTC spike (P3).
+4. **M2 (`sw-fr2.3`) in progress — voice POC live** (`sw-fr2.3.1` closed):
    `scripts/poc-voice-servers.sh` (one `loom-serve` on GPU 0 `amdgpu://0` at
-   :18084 with Granite ASR + Qwen3-TTS; media card, no `gpu-lock`),
-   `media-hub --config examples/poc-voice.toml serve`, then `talk`
-   (Space/Enter PTT, Esc cancel, q quit) or `--json talk --once-text "..."`.
-   Chat uses OpenCode/OpenRouter; persona at `<state_dir>/companion/AGENTS.md`;
-   PTT while speaking cancels and listens. Remaining M2: optional
-   control-sensor streaming/#2056 spike, `models.bench`, broader Loom
-   CPU-fixture conformance. Then M3 (`sw-fr2.4`) unblocks.
-4. **Settled model ports:** Qwen3-ASR (`91ad1cb`), Granite (`47fed02`),
-   Qwen3-TTS (`c0f35bd`) closed/pushed; Qwen4 repo `qwen4-loom` `afe6d29`.
-   Follow-ups: TTS architecture pass `sw-tts-nlt.2.4` (P2 deferred), TTS voice
-   audition TUI `sw-tts-nlt.3` (P2), two-pass ASR policy `sw-gra.13` (P2),
-   Granite P3 `.12.5`–`.12.8`, wave-2 ASR ports `sw-gra.7`–`.10` (P2 ready).
-5. Advance `sw-4fe` (archive/provenance workflow) — now exercised for ASR,
-   Granite, six Qwen3-TTS repos, and Qwen4 checkpoints + preview artifact;
-   capture lessons + workflow.
-6. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
-   "muppet", TTS candidates) — file beads/agents following the
-   model-implementation guide when reached.
-7. Before any Loom upgrade/fork serving change: refresh
-   `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
-   #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
-   blocked); engine A stays `loom-serve` HTTP for v0.
+   :18084 with Granite ASR + Qwen3-TTS; no `gpu-lock`), `media-hub --config
+   examples/poc-voice.toml serve`, and `scripts/poc-voice-web.sh` for the web
+   surface. Chat uses OpenCode/OpenRouter; persona at
+   `<state_dir>/companion/AGENTS.md`; PTT while speaking cancels and listens.
+   Remaining M2: `models.bench`, broader Loom CPU-fixture conformance;
+   streaming/control-sensor work is now owned by `sw-aw7`. Then M3
+   (`sw-fr2.4`) unblocks; M3/M6 turn-loop surfaces will be shaped by the
+   streaming back-plane.
+5. **Settled model ports:** Qwen3-ASR (`91ad1cb`), Granite (`47fed02`),
+   Qwen3-TTS (`c0f35bd`), Qwen4 repo `qwen4-loom` (agent working). Follow-ups:
+   TTS architecture pass `sw-tts-nlt.2.4` (P2 deferred), TTS voice audition
+   TUI `sw-tts-nlt.3` (P2), two-pass ASR policy `sw-gra.13` (P2), Granite P3
+   `.12.5`–`.12.8`, wave-2 ASR ports `sw-gra.7`–`.10` (P2; `.7` may feed
+   `sw-aw7.7`).
+6. Advance `sw-4fe` (archive/provenance workflow) — exercised for ASR, Granite,
+   six Qwen3-TTS repos, Qwen4 checkpoints + preview artifact; capture lessons.
+7. M4/M6 need new model ports (decision model, Smart Turn/VAD/EOU, wake word
+   "muppet", TTS candidates) — align with `docs/design/audio-endpointing-research.md`
+   and `sw-aw7.7`; file beads/agents following the model-implementation guide.
+8. Upstream coordination: `loom-serve-voice` is the sanctioned reference
+   streaming bootstrap (ADR-0008); refresh `docs/analysis/loom-upstream-wip-inventory.md`
+   before integration, align with `#2056`/`/v1/realtime`, and do not edit
+   `hrx-system`/ROCm remotes without lead approval.
 
 ## Quick commands
 
@@ -398,7 +442,11 @@ cd /home/stella/media-hub-ws
 programs/br/bin/br show sw-dt8        # design bead + comments (closed)
 programs/br/bin/br show sw-fr2        # v0 implementation epic + milestones
 programs/br/bin/br show sw-gra        # ASR ladder epic + children
-programs/br/bin/br ready              # sw-fr2.3 (M2), sw-4fe, sw-gra.7-.10 (wave 2), sw-tts-nlt.2.4, sw-gra.12.5-.8
+programs/br/bin/br show sw-aw7        # streaming audio back-plane epic + children
+programs/br/bin/br ready              # sw-aw7.1, sw-fr2.3 (M2), sw-4fe, sw-gra.7-.10, sw-tts-nlt.2.4, sw-gra.12.5-.8
+
+# streaming audio reference server (Bazel; use HRX tool root)
+cd sources/loom-serve-voice && ./scripts/ci.sh
 
 # workspace: toolchain is workspace-local (programs/bin wrappers)
 cd sources/media-hub
@@ -419,40 +467,23 @@ gpu-lock run --owner <agent> --bead <id> --mode functional|benchmark -- <CMD...>
 
 See `docs/implementation-notes.md` for crate layout, wire details (§M0 and
 §M1 audio plane), CLI/exit codes, toolchain setup, live check results and
-deviations. **Resume snapshot (2026-12-27; latest commits: media-hub
-`81450f4`, root `0b1e919`, qwen4-loom `afe6d29`):** M0 (`sw-fr2.1`) and M1
-(`sw-fr2.2`, fixes `c8ccd91` + `fa83815`) closed; 90 offline tests pass via
-`./scripts/ci.sh`. M2 model plane in progress: models crate (Loom HTTP
-client, role registry, OpenCode adapter), `models.*` RPCs, debug CLIs, and the
-voice POC `talk` TUI (`sw-fr2.3.1` closed @ media-hub `696b5df`/later):
-OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, one `loom-serve` on
-GPU 0 `amdgpu://0` at :18084, daemon `audio.ptt.*`/`audio.append`/
-`audio.append_pcm`/`audio.cancel`; measured Granite ~36–97 ms, TTS TTFA
-~270–290 ms/RTF ~0.50, end-to-audio 1.3–2.65 s (OpenCode subprocess dominates).
-Settled model ports: Qwen3-ASR-1.7B (`qwen3-asr-loom` @ `91ad1cb`), Granite
-470M (`granite-speech-loom` @ `47fed02`), Qwen3-TTS-12Hz 1.7B
-(`qwen3-tts-loom` @ `c0f35bd`, RTF 0.525/0.529/0.551, TTFA 289–299 ms,
-bit-exact). **GPU allocation (2026-12-27):** GPU 1 `amdgpu://1` (PCI
-4c:00.0, DRM card0) = primary compute, dedicated to primary LLM (Qwen4)
-constrained to that card under `tools/gpu-lock`; GPU 0 `amdgpu://0` (PCI
-23:00.0, DRM card1) = display card + media models (ASR/TTS) without
-`gpu-lock`; `gpu-lock` preflight ignores explicit GPU0 media processes; MOTD
-rev `a23197d0…` acked. **Web surface epic `sw-0jb` (primary
-interface):** plan `docs/design/web-surface.md`, runbook
-`docs/runbook-web.md`; `.1`–`.5` closed (pipeline, hub listener/WS, SPA/PWA
-shell, audio engine, multimodal attachment store/UI; live desktop headless
-Chrome PTT/cancel/reconnect + photo/video/audio upload validated); `.8`
-closed (runbook/helper, Tailscale Serve HTTPS/WSS desktop pass, user
-validated desktop + mobile direct and installed PWA); remaining `.6`
-Opus-over-WS, `.7` deferred WebRTC; slight TTS mispronunciations deferred as
-TTS model/voice quality follow-up (`sw-tts-nlt.3`). **Qwen4 port epic `sw-3g9` (standalone agent ready):** repo
-`sources/qwen4-loom` `afe6d29` scaffold; checkpoints + preview artifact
-verified/archived read-only; goal `docs/goals/qwen4-port.md`; tasks `.1`
-foundation ready → `.2` FP8/host expert bank/MRU cache/PLE paging → `.3`
-forward core → `.4` text ABI 2/card → `.5` validation; `.6` DFlash2/MTP,
-`.7` optimization, `.8` media-hub chat/web integration follow; vision/TP out
-of scope. No agents mid-flight; GPU 1 lock free; root `docs/setup.md` +
-`workspace.toml` + `AGENTS.md` + MOTD registered; no weights checked in.
-System: `pipewire-devel` 1.6.12 installed
+deviations. **Resume snapshot (2026-12-27; latest commits: media-hub `ec6056d` docs + streaming-audio docs commit, root after `4e2ef45` + streaming-audio housekeeping, loom-serve-voice `e8cf284`; qwen4-loom agent worked beyond `afe6d29` — do not touch):**
+M0 (`sw-fr2.1`) and M1 (`sw-fr2.2`) closed; M2 model plane in progress
+(`models` crate, `models.*` RPCs, CLIs, voice POC `talk` TUI closed) with
+remaining `models.bench`/CPU-fixture conformance. Web surface epic `sw-0jb`
+`.1`–`.5` + `.8` closed: hub web listener/`mh.surface.v1` subset, PWA SPA,
+AudioWorklet engine/waveforms/controls/PTT/cancel, attachments, Tailscale
+Serve HTTPS + user-validated desktop/mobile (direct + installed PWA); `.6`
+Opus-over-WS and `.7` deferred WebRTC remain. **Streaming audio is now the
+active direction (ADR-0008, epic `sw-aw7`):** new repo `loom-serve-voice`
+(`e8cf284`, candidate `loom.stream.v1`, upstream-aligned scaffold; expected
+to be subsumed by upstream `loom-serve`); `.1` protocol shell+fixture,
+`.2` Moonshine Streaming Tiny backend, `.3` hub streaming role + Tap-to-Start
+policy spike, `.4` upstream alignment consult, `.5` Granite half-streaming,
+`.6` Qwen3-ASR half-streaming + default-ASR TTFT eval, `.7` streaming model
+fan-out. Prior "no streaming / no independent wire protocol" guidance is
+obsolete. GPU 1 + `qwen4-loom` dedicated to parallel Qwen4 port (`sw-3g9`);
+media/streaming models on GPU 0 without `gpu-lock`. GPU 1 lock free at last
+check; no weights checked in. System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.

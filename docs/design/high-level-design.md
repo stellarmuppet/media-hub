@@ -46,19 +46,19 @@ Decisions (accepted for v0 unless marked open/deferred):
 | D1 | **Locked.** Rust Cargo workspace; one binary `media-hub` where `media-hub serve` is the daemon and other subcommands are RPC clients. Python only for utility/scripting tools, never the daemon. If the optional inference host (§3.5) is ever built, its implementation language (C++ or Bazel-style Rust, whichever fits the rest of the project then) is deferred to that decision | Python monolith; separate daemon/CLI binaries |
 | D2 | Hub is a PipeWire client (capture/playback streams + virtual content sink); logical audio graph exposed via RPC/CLI | Manage PipeWire via subprocesses (`pw-cli`, `wpctl`); own ALSA devices exclusively |
 | D3 | Control plane = JSON-RPC 2.0 over a Unix socket, CLI mirrors it 1:1 with `--json`; no MCP in the core | MCP server; HTTP REST; gRPC |
-| D4 | Model plane = `loom-serve` over existing HTTP profiles; live audio path aligns with upstream's realtime/speech WIP (see [WIP inventory](../analysis/loom-upstream-wip-inventory.md)) instead of our own fork endpoint; hub keeps a narrow recognizer adapter and a finite-upload fallback | Build our own live recognition WS bridge in the fork; embed native Loom serving; finite uploads only |
+| D4 | **Amended by [ADR-0008](adr/0008-streaming-audio-backplane.md) (2026-12-27).** Model plane = `loom-serve` HTTP profiles for finite roles plus the `loom-serve-voice` reference streaming recognition/observation server using candidate `loom.stream.v1` aligned with Loom's native continuing recognition stream semantics; independent streaming wire work is sanctioned as an upstream bootstrap (not a permanent fork) and upstream `loom-serve` is the target home; hub keeps a narrow streaming client role and finite-upload fallback | Build a permanent parallel engine; embed native Loom serving; finite uploads only; avoid streaming audio entirely |
 | D5 | Cascaded pipeline for v0/v1; full-duplex speech-to-speech models are a later research alternative | Moshi/PersonaPlex-style end-to-end S2S now |
 | D6 | **Deterministic gates first, learned decisions second.** Local preprocessing/gating runs unconditionally (VAD, pre-roll, wake/address gate, timeout policy); classic deterministic fallbacks (VAD silence, PTT release, energy) are the baseline and may ship as the only implementation. Decision models (SystemOne-style, plus acoustic turn/activity models) layer on top and may be absent | Model-first policy; LLM-only policy |
 | D7 | Barge-in via output *generations*: cancel current response stream, keep partial spoken-text state, never cancel agent work | Stop on any speech; no cancellation |
 | D8 | Event log + traces + replay from step 1; isolated debug CLIs per subsystem | Logging-only; add observability later |
 | D9 | Surfaces: local PipeWire in v0; WebSocket surface protocol for remote/discrete devices; WebRTC later | Wyoming compatibility; WebRTC from day one |
 | D10 | Media/AV is deferred but stream kinds, surface capabilities, and routing are typed so video/capture can be added later | Design only for audio |
-| D11 | Utterance-level, full-context (bidirectional) ASR at commit is the transcript of record; dictation metrics are not goals; a streaming model, if used, is only a control sensor for turn-taking/address/barge-in | Streaming ASR with stable user-visible partials (dictation/caption style) |
+| D11 | Utterance-level, final full-context ASR at commit is the transcript of record (cold or half-streamed: stream-encoded blocks + cached decoder KV, finalized at commit per ADR-0008); dictation metrics are not goals; streaming/draft outputs are control/sensor data for turn-taking/address/barge-in, not user-visible partial captions by default | Streaming ASR with stable user-visible partials (dictation/caption style) |
 | D12 | **Locked for v0.** Primary ASR port target: **Qwen3-ASR-1.7B family** on the W7900 (full-context cold decode first, half-stream cached encoder/KV later); one port also unlocks Confucius4-R2T2, the forced aligner and turn-aware LoRA. **Granite Speech 5.0 470M TurboCTC** as the fast/small companion port; Cohere Transcribe 2 / Nemotron 3.5 Streaming kept as bench alternatives | Cohere Transcribe 2 (top English batch), Nemotron 3.5 ASR Streaming 0.6B (native multilingual streaming), other ports first |
 | D13 | Model engine boundary stays hub-owned (`ModelPlane` / `models` adapter): `loom-serve` HTTP is engine A for v0; a **dedicated audio inference host** (Loom kernels/packages, loom-serve decisions in spirit, hub-owned Unix protocol) is designed-for but **not decided** — triggers in §3.5 | Commit to loom-serve audio internals; build a dedicated host now |
 
 | D14 | **Model ports in v0 target both gfx11 (W7900) and x86-64 CPU (`task` device)** unless a documented infeasibility is approved; portable kernels first, architecture-specific templates only where needed; CPU doubles as the scalar/reference oracle. Latency budgets apply to the W7900; CPU correctness + RTF are reported | GPU-only port; wait for Vulkan |
-| D15 | **No hot-mic streaming to models.** Mic audio reaches an ASR/decision/chat model only as a gated, segmented utterance (or an explicitly opened conversation window's segmented utterances); the always-on path is local DSP + wake/VAD only. The transcript of record stays full-context decode at commit | Continuous mic stream to a streaming ASR/LLM |
+| D15 | **Amended by [ADR-0008](adr/0008-streaming-audio-backplane.md) (2026-12-27).** No idle/always-on hot-mic streaming to models or cloud. An explicitly opened, bounded tap/wake listening window may stream mic audio to local hub streaming recognition/observation models (VAD/EOU/streaming ASR control sensors, half-streaming ASR); chat/LLM never receives raw audio. The transcript of record stays a final full-context (cold or half-streamed) decode at commit; the window auto-closes | Continuous idle mic stream to remote/chat/LLM; strict no-streaming reading that blocks continuing audio/control sensors |
 | D16 | **Activation:** push-to-talk first (M3); wake word **"muppet"** hub-side with a local CPU model (M4, phrase feasibility verified early); conversation windows (a wake/PTT-opened hot window with VAD-segmented utterances, linger timeout/"stop" closes it) are the intended long-term experience, tuned by feel | Wake word device-side first; PTT forever |
 | D17 | **Bounded spoken replies:** the companion/agent prompt asks for speak-friendly text, and a model-free hub gate holds long or non-speakable replies (code, ASCII art, tables, URLs) before TTS and offers a choice ("The muppet wrote NNNN characters of text — want the gist or the whole thing?"), with a per-turn spoken-time cap | Send all agent text to TTS; prompt-only control |
 | D18 | **Companion and agent harness:** the companion is a "shit-talking friend" with a persona prompt (config/`AGENTS.md`-style). v0 ships the built-in companion session plus one external adapter: an **OpenCode session** bound to a named per-topic workspace directory whose `AGENTS.md` is the persona (e.g. a movie shit-talking persona forked per movie). A custom harness may replace it later — keep the `AgentSession` trait small | Custom harness first; tools-only Loom chat; A2A/ACP endpoint first |
@@ -423,18 +423,21 @@ hatch.
   (raw PCM or WAV, optional `language`/`prompt` hints). This bidirectional
   decode is the transcript of record; the hub keeps the utterance audio in the
   turn trace. There is no user-visible partial transcript and no
-  dictation-stability requirement. A small streaming model (e.g. Moonshine
-  Streaming Tiny as a *control sensor*) may optionally run only while a
-  gated utterance is in progress (never on an idle hot mic) to feed
-  `turn_complete`, address, and barge-in decisions with draft text; its
-  revisions are logged but never sent to the LLM. Utterances hitting a model
-  limit are segmented at a stable point and decoded in parts. When upstream
-  live realtime sessions exist (§3.4) they can replace the upload/adapter
-  path for a direct-companion mode, but are not required for the primary use
-  cases. Cold upload gives a cold decode at commit; half-streaming
-  (stream-encoded blocks + cached decoder KV) needs a continuing-audio path
-  and is an optimization on top of this same interface
-  ([ASR options and latency](asr-options-and-latency.md)).
+  dictation-stability requirement. Streaming and half-streaming are now
+  first-class (ADR-0008, epic `sw-aw7`): a reference continuing-stream server
+  (`loom-serve-voice`, candidate `loom.stream.v1`, aligned with Loom native
+  recognition stream semantics and expected to be subsumed by upstream
+  `loom-serve`) exposes typed transcript revisions, activity intervals and
+  named observations (e.g. `turn_complete`/EOU, semantic-VAD horizons) to the
+  hub; model packages translate their own outputs into these observations.
+  While an explicitly opened, bounded tap/wake window is active, local hub
+  models may consume continuing audio/control sensors; no idle/always-on
+  microphone and no chat/LLM receives raw audio. **Half-streaming** modes for
+  Qwen3-ASR-1.7B (cached encoder blocks + decoder KV) and Granite 470M feed
+  packets during speech and finalize quickly at commit, making Qwen3-ASR a
+  candidate default ASR with Granite as fast fallback while keeping the final
+  full-context transcript of record at commit. Cold `/v1/audio/transcriptions`
+  remains the finite fallback ([ASR options and latency](asr-options-and-latency.md)).
 - **Signals / observations** — time-aligned observations on the hub media
   timeline (producer, model/version, metric, interval, value): speech
   activity, turn-yield/EOU probability, address/wake score, barge-in type,

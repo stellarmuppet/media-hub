@@ -1,5 +1,8 @@
 # Models and prior art survey (research notes)
 
+> **Status update 2026-12-27 (ADR-0008):** streaming audio is now first-class — `loom-serve-voice` reference server (`loom.stream.v1`) + half-streaming Granite/Qwen3-ASR; see `streaming-audio.md`. Lines below that say streaming is "not required" or defer half-streaming to upstream first are historical.
+
+
 Working notes for `sw-dt8`, current as of 2026-12-24. Third-party benchmark
 claims below were not independently verified; check upstream model cards
 before committing a port or license. Loom-package facts are cited in

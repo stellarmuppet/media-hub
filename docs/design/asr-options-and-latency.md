@@ -1,5 +1,8 @@
 # ASR options for stream-1 full-utterance turns
 
+> **Status update 2026-12-27 (ADR-0008):** half-streaming is now an active requirement for Granite 470M and Qwen3-ASR-1.7B (`sw-aw7.5`/`.6`), delivered over the `loom-serve-voice` continuing-stream reference server (`loom.stream.v1`); Qwen3-ASR may become the default ASR with Granite fast fallback, optimizing time-to-first-token/audio. See `streaming-audio.md`.
+
+
 Working note for `sw-dt8` (2026-12-24). Scope: the media-hub primary case —
 one user, one utterance at a time, voice-only sideband conversation next to
 game or movie audio, full-context transcript at utterance end, then an LLM

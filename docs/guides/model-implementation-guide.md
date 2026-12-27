@@ -471,13 +471,19 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
   (modality/interface/limits/loom.kind); media-hub's `models` role registry maps
   `asr`/`transcribe` to it. Config lives in media-hub, not the model repo.
   `doctor` validates health/status.
-- **Serving path v0:** engine A — `loom-serve` HTTP profiles; ASR via
-  `POST /v1/audio/transcriptions` (raw PCM or WAV; optional `language`,
-  `prompt`, `response_format` json/text), finite upload = cold decode at
-  commit. Continuing audio exists natively in-process but is not exposed over
-  HTTP; don't add a fork endpoint (upstream realtime/continuing work is the
-  path when it lands). A dedicated audio host is designed-for only (D13,
-  design §3.5) — revisit only on its triggers; write a design note first.
+- **Serving path (amended ADR-0008, 2026-12-27):** engine A — `loom-serve`
+  HTTP profiles; finite ASR via `POST /v1/audio/transcriptions` (raw PCM or
+  WAV; optional `language`, `prompt`, `response_format` json/text), cold
+  decode at commit, remains the fallback. **Streaming audio back-plane is now
+  active:** `loom-serve-voice` (`sources/loom-serve-voice`, reference server
+  expected to be subsumed by upstream `loom-serve`) exposes continuing audio
+  and typed transcript/activity/observation events (`loom.stream.v1` candidate,
+  aligned with Loom native continuing recognition stream semantics). Earlier
+  "don't ship an independent wire protocol / streaming not required" guidance
+  is obsolete. Granite 470M and Qwen3-ASR-1.7B must implement **half-streaming**
+  modes (continuing packets -> encoder/cached decoder state -> fast final at
+  commit) while keeping the cold path; no upstream runtime fork without lead
+  approval.
 - **Keep packages host-agnostic and upstream-usable:** model cards and Loom
   programs are the asset; hosts (loom-serve or later a dedicated host) are
   engines. If the package needs an ABI change, check the WIP inventory first

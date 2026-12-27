@@ -1,7 +1,15 @@
 # Streaming audio endpointing / Tap-to-Start research (2026-12-27)
 
-Discussion/research note for the next audio-ergonomics step. **No code is
-implied by this document yet.** Scope: UI is just **Tap to Start** (plus
+> **Status update (2026-12-27, ADR-0008):** the research below stands as the
+> model/prior/training survey. Direction has moved to the streaming audio
+> back-plane: build the reference server `loom-serve-voice` + candidate
+> `loom.stream.v1`, bring up Moonshine Streaming Tiny, and add half-streaming
+> modes for Granite/Qwen3-ASR (`docs/design/streaming-audio.md`, epic
+> `sw-aw7`). The earlier recommendation/notes about not shipping an
+> independent wire profile or prototyping live in `loom-serve` are obsolete.
+>
+> Discussion/research note for the next audio-ergonomics step. **No code is
+> implied by this document yet.** Scope: UI is just **Tap to Start** (plus
 Stop/Cancel), audio streams to the hub only while that explicit window is
 open, and the hub / local models own VAD, segmentation, end-of-turn (EOU) and
 commit. Goal: a good conversational experience without dumping tunables or
@@ -246,7 +254,9 @@ Consequences/options to settle before porting EOU to Loom:
 VAD itself may be acceptable as a local DSP / `signal` analyzer in the hub
 (deterministic preprocessing is allowed/required by D6) or as a Loom activity
 model if the native stream path is wired. Smart Turn/EOU needs a resolved
-inference endpoint before implementation.
+inference endpoint before implementation. (The Loom integration gap is now
+being tackled through the `loom-serve-voice` streaming back-plane; see
+`docs/design/streaming-audio.md`.)
 
 ## 10. Suggested next experiment / recommendation
 

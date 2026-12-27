@@ -14,3 +14,4 @@ resolution log.
 | [0005](0005-bounded-spoken-replies-gate.md) | Bounded spoken replies: speakability/length gate + gist-or-whole offer | D17 |
 | [0006](0006-tts-provider-open.md) | TTS provider selection left open, treated like the ASR ladder | D19 |
 | [0007](0007-v0-english-only-single-loom-serve.md) | v0 English-only; one loom-serve for all roles | D20, D13/§2.4 |
+| [0008](0008-streaming-audio-backplane.md) | Streaming audio back-plane: reference `loom-serve-voice` server + half-streaming ASR; amends D4/D15 (streaming guidance no longer obsolete) | D4, D11, D15 |
