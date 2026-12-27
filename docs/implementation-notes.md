@@ -1030,3 +1030,27 @@ when plain Serve config is denied.
     reference text, ~0.75 s total. `doctor`/`models.health` show `asr_stream`
     ready. Findings/questions for `.4` in
     `docs/design/streaming-audio.md#findings--design-questions-for-4-upstream-consultation`.
+
+
+## Half-streaming ASR models (sw-aw7.5/.6, 2026-12-27)
+
+- **Granite Speech 470M** (`granite-speech-loom@51f683a`, code `22e2a82`):
+  `streaming`/`streaming_cpu` presets (half_streaming option) encode complete
+  128-token blocks/cache greedy CTC ids during speech; EOF finalizes trailing
+  partial block once; cold default unchanged. GPU 0 commit-final ~17.1 ms vs
+  cold ~38.7 ms (20 s), CPU ~1.72 s vs ~4.40 s; full golden/chunk/boundary/
+  guard/reset/cancel tests; 10.24 s block non-causality limit documented.
+- **Qwen3-ASR-1.7B** (`qwen3-asr-loom@508c5b7`): `default`/`cpu` presets use
+  half-streaming cached 1 s mel/AuT windows + decoder KV prefill; `cold`
+  preserves legacy full-context; fixed shared WMMA residual aliasing. 26/26
+  HTTP stream==cold parity, 14/14 native stream tests; GPU 0 paced
+  commit-final 51.2/235.5/395.7 ms for 2/8/20 s, active RTF 0.032–0.035.
+  **Heavy CPU performance trials descoped per user direction** (quick CPU
+  parity 19/19 passed prior). Recommendation: Granite fast English
+  default/fallback, Qwen multilingual/quality default/fidelity fallback; not
+  unconditional low-latency default yet.
+- **Host follow-up** (`loom-serve-voice@7591e62`): linked upstream C++ importer
+  (`--@hrx//loom/config/import:enable=cxx`) so `.cxx` cards work directly
+  (Granite `streaming` WS GPU 0 `short.pcm` exact transcript, single final
+  event, ~117 ms open→complete); cancel/error row retirement pumped via native
+  service owner (6 sequential cancel/reopen cycles on Moonshine 4-row host).

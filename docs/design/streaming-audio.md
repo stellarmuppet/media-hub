@@ -120,7 +120,7 @@ Loom model packages / native continuing recognition stream semantics
 | `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | **Closed 2026-12-27** — `[models.roles.asr_stream]` WS client (`crates/models/src/stream.rs`), deterministic policy, web PTT/Tap-to-Start worker (`crates/web/src/streaming.rs`), doctor/status role health, tests + GPU 0 live smoke (Moonshine tap-done + fixture auto-commit); Granite remains final; no partial captions/UI options |
 | `sw-aw7.4` | Upstream alignment consult: compare `loom.stream.v1` + Moonshine host with `hrx-system #2056 /v1/realtime` + native recognition stream | P2 | `.3` | Read-only study + concrete proposal; consult lead after prototype; no upstream writes |
 | `sw-aw7.5` | Granite Speech 470M half-streaming mode (continuing encode/cache, fast final) in `granite-speech-loom` | P1 | `.1` | **Closed 2026-12-27 @ `51f683a` (code `22e2a82`)** — source-owned `half_streaming` option + `streaming`/`streaming_cpu` presets; blocks encode/cache greedily while speech streams, EOF finalizes tail/CTC collapse once; cold default unchanged; GPU 0 + CPU tests/goldens; commit-final ~17.1 ms (20 s) vs cold ~38.7 ms on GPU 0, ~1.72 s vs ~4.40 s on CPU; architectural block limit documented |
-| `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | In progress; preserve cold path; **CPU reference/benchmark trials descoped per user direction (2026-12-27)** — lightweight tests + brief GPU 0 evidence if quick, default/fallback recommendation from available data vs Granite |
+| `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | **Closed 2026-12-27 @ `508c5b7`** — half-streaming cached 1 s mel/AuT windows + decoder KV prefill, `cold` preset preserved; fixed shared WMMA residual aliasing; 26/26 stream==cold parity, 14/14 native stream, GPU 0 paced commit-final 51.2/235.5/395.7 ms (2/8/20 s); **CPU performance sweeps descoped per user direction**; recommendation: Granite fast English default/fallback, Qwen multilingual/quality default/fidelity fallback (not unconditional low-latency default yet) |
 | `sw-aw7.7` | Streaming model fan-out: Parakeet EOU / Kyutai / EOU score backends behind `loom.stream.v1` (later) | P2 | `.3` | After basics; normalized observation backends; policy sweeps on own recordings |
 
 Dependencies: `.2`←`.1`; `.3`←`.1`,`.2`; `.4`←`.3`; `.5`←`.1`; `.6`←`.1`;
@@ -275,15 +275,60 @@ unchanged, no weights/fixtures tracked):
   `loom-serve-voice --moonshine-model/--moonshine-preset` slot (model id
   `ibm-granite/granite-speech-5.0-470m-turboctc`, transcript-only, 16 kHz mono
   PCM16, `max_input_frames=480000`, `input_credit_frames=163840`, single
-  final event at EOF). Upstream `loom-serve` accepts the committed `.cxx` card
-  directly; our POC `loom-serve-voice` binary lacks the C++ importer, so WS
-  tests used a git-ignored `loom-import-cxx` `.loom` test card. Observed POC
-  host caveat: cancel/post-admission protocol error can leave the single
-  resident row busy in the current `loom-serve-voice` binary until a service
-  advance; completed streams reuse it normally (upstream `loom-serve`
-  cancel/disconnect boundary passes). Tracked as a POC follow-up; commands/
-  results in `granite-speech-loom` `README.md`, `docs/porting-notes.md`,
-  `docs/cxx-authoring-notes.md`.
+  final event at EOF). Later `loom-serve-voice@7591e62` links the C++ importer
+  (`--@hrx//loom/config/import:enable=cxx`), so the committed `.cxx` card
+  works directly (verified over WS on GPU 0: `short.pcm` exact transcript,
+  single final event, ~117 ms open→complete including audio burst); the
+  earlier `.loom`-import workaround is no longer needed. Cancelled/errored
+  rows now retire via the service owner pump (6 sequential cancel/reopen
+  cycles pass). Commands/results in `granite-speech-loom` `README.md`,
+  `docs/porting-notes.md`, `docs/cxx-authoring-notes.md`.
+
+## Half-streaming ASR results — Qwen3-ASR-1.7B (`sw-aw7.6`, 2026-12-27)
+
+Landed in `sources/qwen3-asr-loom@508c5b7` (cold path preserved; heavy CPU
+performance sweeps **descoped per user direction**):
+
+- **Mode:** `default`/`cpu` presets select `{"mode": "half_stream"}` with a
+  16,320-frame (1.02 s) input window; 1 s mel chunks with 200-sample tail
+  context + STFT lookahead, staged conv/projection rows, cached complete
+  104-token AuT windows, incremental decoder KV prefill during speech, exact
+  rebuild when global log-mel max rises, one final transcript event at EOF.
+  New `cold` preset preserves the legacy full-context stages and 480,000-frame
+  input window. Also fixed a shared WMMA duplicate-tile residual aliasing in
+  `epilogue2` projections (`o_proj`/`fc2`) with a bitwise regression case
+  `linear_tile_alias_residual`; cold stages unchanged; WER on existing
+  fixtures unchanged (near-tie punctuation/filler can differ).
+- **Tests/evidence:** new `test/stream_parity.py`, `test/native_stream.py`;
+  kernel unit suite 11 cases pass on GPU 0; HTTP parity 26/26 exact
+  stream==cold (short_2s/med_8s/long_20s, zh/en, silence/empty, synthetic
+  boundaries 8k–480k frames, quiet→loud rebuild, sequential reset/no-leak);
+  native continuing stream via `loom-serve-voice` 14/14 (chunk sizes
+  160/320/777/16000/16320, partial EOFs 8000/16032/128640, empty EOF,
+  sequential reset), one final transcript event; `smoke_asr.py` and
+  `asr_boundary.py` pass both presets. Quick CPU HTTP parity 19/19 passed
+  before descope (6m47s); CPU latency/RTF/memory sweeps descoped.
+- **GPU 0 evidence (`amdgpu://0`, no `gpu-lock`; GPU 1/qwen4 untouched):**
+  HTTP warm p50/p95 (5 repeats): `short_2s` stream 51.9/53.0 ms vs cold
+  52.4/52.9 ms (WER 0); `med_8s` 245.0/245.2 vs 240.1/240.7 ms (WER 0.05);
+  `long_20s` 473.5/473.7 vs 440.7/441.6 ms (WER 0.0278); weighted WER 0.0323
+  both. Native paced commit-final EOF→first-final: 51.2 / 235.5 / 395.7 ms
+  for 2/8/20 s; active RTF 0.032–0.035.
+- **Recommendation:** do **not** make Qwen3-ASR the unconditional
+  low-latency default yet. Granite 470M half-streaming reports ~11.6–20.6 ms
+  commit-final and ~0.95 GB weights vs Qwen ~51–396 ms commit and 4.08 GB;
+  Qwen commit is dominated by the final ≤8 s attention window and greedy
+  28-layer decode loop. Keep **Granite as fast English default/fallback** and
+  **Qwen3-ASR as multilingual/quality default or fidelity fallback** (30
+  languages + language ID incl. Chinese; stronger small-fixture WER). Revisit
+  after decoder commit latency work.
+- **Limitations/compatibility:** final ≤8 s AuT window cannot encode before
+  EOF; no speculative decoding/partial transcripts by design. Native testing
+  used a git-ignored `loombc` card via the generic host slot; later
+  `loom-serve-voice@7591e62` links the C++ importer and fixes the cancel/error
+  row-retirement caveat (so committed `.cxx` cards work directly). CPU
+  performance evaluation descoped; correctness/parity evidence remains. See
+  qwen repo `README.md` and `docs/porting-notes.md`.
 
 ## First spike definition (`.1` → `.3`)
 

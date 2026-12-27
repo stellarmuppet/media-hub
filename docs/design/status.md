@@ -270,8 +270,19 @@ Locked / decided for v0:
   `streaming_cpu` presets; block-wise encode/cache + EOF tail finalize;
   cold unchanged; GPU 0 commit-final ~17.1 ms vs cold ~38.7 ms for 20 s, CPU
   ~1.72 s vs ~4.40 s; tests/goldens/guards/cancel; architectural 10.24 s
-  block limit documented). `.6` Qwen3-ASR half-streaming in progress; then
-  `.4` upstream alignment consult and `.7` EOU/activity fan-out.
+  block limit documented). **`.6` closed @ `508c5b7`**: Qwen3-ASR
+  half-streaming (cached 1 s mel/AuT windows + decoder KV prefill, `cold`
+  preserved; WMMA residual aliasing fix; 26/26 stream==cold parity, 14/14
+  native stream; GPU 0 paced commit-final 51.2/235.5/395.7 ms for 2/8/20 s,
+  active RTF 0.032–0.035; **heavy CPU performance sweeps descoped per user
+  direction**; recommendation Granite fast English default/fallback, Qwen
+  multilingual/quality default/fidelity fallback). **Host follow-up
+  `loom-serve-voice@7591e62`**: C++ importer linked
+  (`--@hrx//loom/config/import:enable=cxx`) so committed `.cxx` cards work
+  directly (Granite `streaming` WS GPU 0 exact transcript ~117 ms
+  open→complete, single final event); cancelled/errored native rows retire
+  via service owner pump (6 sequential cancel/reopen cycles). Next: `.4`
+  upstream alignment consult and `.7` EOU/activity fan-out.
   **Half-streaming required** for Granite 470M and Qwen3-ASR-1.7B (feed packets to
   encode/cache, fast final at commit); if latency hides well, Qwen3-ASR
   becomes default ASR with Granite fast fallback, optimizing
@@ -417,11 +428,13 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
      encode/cache, EOF tail finalize, cold unchanged; GPU 0 commit-final
      ~17.1 ms vs cold ~38.7 ms for 20 s, CPU ~1.72 s vs ~4.40 s; tests/
      goldens/guards/cancel; architectural 10.24 s block limit documented).
-     **`.6` Qwen3-ASR-1.7B half-streaming in progress**; heavy CPU
-     reference/benchmark trials **descoped per user direction
-     (2026-12-27)** (lightweight tests + brief GPU 0 evidence if quick;
-     default/fallback recommendation from available data vs Granite,
-     optimizing time-to-first-token/audio).
+     **`.6` Qwen3-ASR-1.7B half-streaming closed @ `508c5b7`** (cached 1 s
+     mel/AuT windows + decoder KV prefill, `cold` preserved; 26/26 parity,
+     14/14 native stream; GPU 0 commit-final 51.2/235.5/395.7 ms for 2/8/20 s;
+     **CPU performance sweeps descoped per user direction**; recommendation:
+     Granite fast English default/fallback, Qwen multilingual/quality default/
+     fidelity fallback). Host follow-up `loom-serve-voice@7591e62` added C++
+     importer for `.cxx` cards and fixed cancel/error row retirement.
    - **`.4`** upstream alignment consult (`hrx-system #2056` `/v1/realtime`
      + native stream contract + public embedding/visibility gap from `.2`
      host bridge) once `.3` prototype exists; **`.7`** model/EOU fan-out
