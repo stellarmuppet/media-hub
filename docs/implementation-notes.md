@@ -595,3 +595,42 @@ web surface server run the same implementation:
   continuity and timings, gate offer holding, pre-cancel and mid-TTS cancel,
   empty transcript, reset/new session, and role/persona resolution.
 
+---
+
+# Web surface SPA shell (`sw-0jb.3`, 2026-12-27)
+
+Static mobile-first SPA/PWA assets in `crates/web/assets/` (vanilla HTML/CSS/ES
+modules, no npm/build step):
+
+- `index.html` + `app.js` + `style.css`: header (companion, connection/state
+  pill, contextual Back/Cancel, New chat, Settings), scrollable conversation
+  thread with rich message blocks (text, audio clip chip with play/pause +
+  waveform placeholder, image thumbnail + lightbox, inline `<video controls>`
+  short-video player), pending "Thinking…" indicator, held-reply offer card
+  with full text/reason, timestamps, compact per-turn timing/cost footer,
+  auto-scroll, empty state, and error toasts. Composer dock has the large
+  toggle PTT button, contextual Discard/Cancel/Stop button, typed-text
+  fallback (Enter sends), and the attachment affordance scaffold
+  (Photo/Camera, Short video, Audio clip/File; flagged off pending `.5`).
+  Settings sheet has mic/speaker pickers (speaker picker feature-detected via
+  `setSinkId`), volume/mute, echo/NS/AGC toggles, PTT mode (toggle; hold
+  placeholder), hot-mic placeholder, and keyboard hints. Space/Esc shortcuts,
+  safe-area insets, `100dvh`, reduced-motion CSS, labelled controls, and clear
+  recording state.
+- `manifest.webmanifest` + `icon.svg` + `icon-192.png`/`icon-512.png` (PWA
+  standalone install) + `theme-color`/iOS meta; no service worker v0.
+- `audio-worklet.js`: capture processor skeleton (mono mix, streaming box
+  downsampler to 24 kHz, PCM16LE chunks; started/stopped by messages) ready
+  for `.4` wiring.
+- `demo.webm`: tiny sample clip for the `?demo=1` preview conversation.
+- `app.js` includes the shared message/state model, server-event handling
+  (`welcome`, `state`, `transcript`, `response.text`, `turn.timing`,
+  `output.cancel`, `error`, `pong`), demo transport (`?demo=1` seeds text,
+  audio, image, video, held-reply and timing card samples and simulates
+  typed/PTT turns), and a reconnecting WebSocket transport skeleton wired by
+  the audio-engine step.
+- Validation: headless Chrome (`google-chrome --headless=new`) rendered the
+  `?demo=1` preview at 390×844 and 1280×900 with all seven message shapes
+  (system, user, companion, audio chip, image, video, held card), no console
+  errors; screenshots kept in workspace `.tmp/` (not committed).
+

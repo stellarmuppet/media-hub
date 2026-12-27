@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Companion voice hub icon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#171c2b"/>
+      <stop offset="1" stop-color="#0b0e14"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6ee7d8"/>
+      <stop offset="1" stop-color="#8da2ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="156" fill="#121826" stroke="#27324b" stroke-width="12"/>
+  <g fill="url(#accent)">
+    <rect x="158" y="236" width="28" height="40" rx="14"/>
+    <rect x="204" y="196" width="28" height="120" rx="14"/>
+    <rect x="250" y="164" width="28" height="184" rx="14"/>
+    <rect x="296" y="208" width="28" height="96" rx="14"/>
+    <rect x="342" y="240" width="28" height="32" rx="14"/>
+  </g>
+  <path d="M256 348c0 24 20 44 44 44h24" fill="none" stroke="#6ee7d8" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="332" cy="392" r="16" fill="#8da2ff"/>
+</svg>

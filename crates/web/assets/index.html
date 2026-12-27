@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Companion">
+  <meta name="description" content="Local voice companion media hub">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+  <title>Companion</title>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="app-header">
+      <div class="brand">
+        <span id="brand-dot" class="brand-dot" aria-hidden="true"></span>
+        <div class="brand-text">
+          <h1 id="companion-name">Companion</h1>
+          <span id="state-label" class="state-label" aria-live="polite">Idle</span>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="connection-pill" class="pill pill-connecting" role="status">Connecting</span>
+        <button id="back-btn" class="icon-btn" type="button" aria-label="Cancel current turn or go back">Back</button>
+        <button id="new-chat-btn" class="icon-btn" type="button" aria-label="Start a new conversation">New chat</button>
+        <button id="settings-btn" class="icon-btn" type="button" aria-label="Open settings" aria-haspopup="dialog">Settings</button>
+      </div>
+    </header>
+
+    <main id="conversation" class="conversation" aria-label="Conversation">
+      <div id="thread" class="thread" aria-live="polite"></div>
+      <div id="typing" class="typing hidden" role="status" aria-live="polite">
+        <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Thinking…</span>
+      </div>
+    </main>
+
+    <section id="waveforms" class="waveforms" aria-label="Audio levels">
+      <div id="mic-wave-card" class="wave-card mic-wave">
+        <span class="wave-label">You</span>
+        <canvas id="mic-wave" class="wave-canvas" width="240" height="44" aria-hidden="true"></canvas>
+      </div>
+      <div id="playback-wave-card" class="wave-card play-wave">
+        <span class="wave-label">Companion</span>
+        <canvas id="playback-wave" class="wave-canvas" width="240" height="44" aria-hidden="true"></canvas>
+      </div>
+    </section>
+
+    <footer id="composer" class="composer">
+      <div class="composer-row">
+        <button id="attach-btn" class="round-btn" type="button" aria-label="Add an attachment" aria-haspopup="dialog">+</button>
+        <button id="ptt-btn" class="ptt-btn" type="button" aria-label="Tap to talk" aria-pressed="false">
+          <span id="ptt-icon" class="ptt-icon" aria-hidden="true"></span>
+          <span id="ptt-label" class="ptt-label">Tap to talk</span>
+        </button>
+        <button id="cancel-btn" class="cancel-btn hidden" type="button" aria-label="Cancel current turn">Cancel</button>
+      </div>
+      <form id="typed-form" class="typed-row" autocomplete="off">
+        <input id="typed-input" class="typed-input" type="text" enterkeyhint="send" placeholder="Type a message…" aria-label="Type a message">
+        <button id="send-btn" class="send-btn" type="submit">Send</button>
+      </form>
+      <p id="composer-hint" class="composer-hint">Tap the button to talk. No microphone access while idle.</p>
+    </footer>
+  </div>
+
+  <div id="settings-backdrop" class="overlay hidden" data-close="settings"></div>
+  <aside id="settings-sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="sheet-head">
+      <h2 id="settings-title">Settings</h2>
+      <button id="settings-close" class="icon-btn" type="button" aria-label="Close settings">Close</button>
+    </div>
+    <div class="sheet-body">
+      <section class="settings-group" aria-labelledby="audio-title">
+        <h3 id="audio-title">Audio</h3>
+        <label class="field" for="mic-select">
+          <span>Microphone</span>
+          <select id="mic-select"><option value="">System default</option></select>
+        </label>
+        <label class="field" for="speaker-select">
+          <span>Speaker</span>
+          <select id="speaker-select"><option value="">System default</option></select>
+        </label>
+        <p id="speaker-note" class="field-note hidden">Speaker selection is not available in this browser (setSinkId unavailable).</p>
+        <label class="field range-field" for="volume-range">
+          <span>Volume <output id="volume-value" for="volume-range">100%</output></span>
+          <input id="volume-range" type="range" min="0" max="100" step="1" value="100">
+        </label>
+        <label class="toggle-row" for="mute-toggle">
+          <span>Mute companion playback</span>
+          <input id="mute-toggle" type="checkbox">
+        </label>
+      </section>
+
+      <section class="settings-group" aria-labelledby="capture-title">
+        <h3 id="capture-title">Microphone conditioning</h3>
+        <label class="toggle-row" for="echo-toggle">
+          <span>Echo cancellation</span>
+          <input id="echo-toggle" type="checkbox" checked>
+        </label>
+        <label class="toggle-row" for="noise-toggle">
+          <span>Noise suppression</span>
+          <input id="noise-toggle" type="checkbox" checked>
+        </label>
+        <label class="toggle-row" for="agc-toggle">
+          <span>Auto gain control</span>
+          <input id="agc-toggle" type="checkbox" checked>
+        </label>
+        <p class="field-note">Applied when push-to-talk opens the microphone.</p>
+      </section>
+
+      <section class="settings-group" aria-labelledby="ptt-title">
+        <h3 id="ptt-title">Push-to-talk</h3>
+        <label class="field" for="ptt-mode-select">
+          <span>PTT mode</span>
+          <select id="ptt-mode-select">
+            <option value="toggle">Toggle (tap start / tap stop)</option>
+            <option value="hold" disabled>Hold (coming soon)</option>
+          </select>
+        </label>
+        <label class="toggle-row disabled" for="hotmic-toggle">
+          <span>Hot mic (coming soon)</span>
+          <input id="hotmic-toggle" type="checkbox" disabled>
+        </label>
+        <p class="field-note">Half-duplex v0: tapping PTT while the companion speaks interrupts and listens.</p>
+      </section>
+
+      <section class="settings-group" aria-labelledby="shortcuts-title">
+        <h3 id="shortcuts-title">Keyboard</h3>
+        <dl class="shortcut-list">
+          <div><dt><kbd>Space</kbd></dt><dd>Toggle PTT when not typing</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Cancel / close</dd></div>
+          <div><dt><kbd>Enter</kbd></dt><dd>Send typed text</dd></div>
+        </dl>
+      </section>
+    </div>
+  </aside>
+
+  <div id="attachment-backdrop" class="overlay hidden" data-close="attachments"></div>
+  <aside id="attachment-sheet" class="sheet sheet-small hidden" role="dialog" aria-modal="true" aria-labelledby="attachment-title">
+    <div class="sheet-head">
+      <h2 id="attachment-title">Add attachment</h2>
+      <button id="attachment-close" class="icon-btn" type="button" aria-label="Close attachments">Close</button>
+    </div>
+    <div class="sheet-body">
+      <div class="attachment-grid">
+        <button class="attachment-choice" type="button" data-attachment-kind="photo" disabled>Photo / Camera</button>
+        <button class="attachment-choice" type="button" data-attachment-kind="video" disabled>Short video</button>
+        <button class="attachment-choice" type="button" data-attachment-kind="audio" disabled>Audio clip / File</button>
+      </div>
+      <p class="field-note">Attachment uploads (photos, short video, short audio) are scaffolded and will be wired in the attachment pipeline step.</p>
+    </div>
+  </aside>
+
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close image preview">Close</button>
+    <img id="lightbox-img" alt="">
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
