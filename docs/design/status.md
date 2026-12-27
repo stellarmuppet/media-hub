@@ -435,6 +435,12 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
      Granite fast English default/fallback, Qwen multilingual/quality default/
      fidelity fallback). Host follow-up `loom-serve-voice@7591e62` added C++
      importer for `.cxx` cards and fixed cancel/error row retirement.
+   - **Direct Qwen A/B (2026-12-27, `qwen3-asr-loom@46651fc`):** warm native
+     paced EOF→final half_stream vs cold 70.6/69.6 ms (2 s, tied),
+     248.9/259.1 ms (8 s, 1.04×), 384.0/428.4 ms (20 s, 1.12×), exact equal
+     transcripts; finite HTTP same-run warm p50 ~1% faster / ~2% slower / ~7%
+     slower; active compute ~unchanged. Keep Granite English default; keep
+     Qwen multilingual/quality/fidelity path.
    - **`.4`** upstream alignment consult (`hrx-system #2056` `/v1/realtime`
      + native stream contract + public embedding/visibility gap from `.2`
      host bridge) once `.3` prototype exists; **`.7`** model/EOU fan-out

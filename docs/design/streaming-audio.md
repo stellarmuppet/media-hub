@@ -120,7 +120,7 @@ Loom model packages / native continuing recognition stream semantics
 | `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | **Closed 2026-12-27** — `[models.roles.asr_stream]` WS client (`crates/models/src/stream.rs`), deterministic policy, web PTT/Tap-to-Start worker (`crates/web/src/streaming.rs`), doctor/status role health, tests + GPU 0 live smoke (Moonshine tap-done + fixture auto-commit); Granite remains final; no partial captions/UI options |
 | `sw-aw7.4` | Upstream alignment consult: compare `loom.stream.v1` + Moonshine host with `hrx-system #2056 /v1/realtime` + native recognition stream | P2 | `.3` | Read-only study + concrete proposal; consult lead after prototype; no upstream writes |
 | `sw-aw7.5` | Granite Speech 470M half-streaming mode (continuing encode/cache, fast final) in `granite-speech-loom` | P1 | `.1` | **Closed 2026-12-27 @ `51f683a` (code `22e2a82`)** — source-owned `half_streaming` option + `streaming`/`streaming_cpu` presets; blocks encode/cache greedily while speech streams, EOF finalizes tail/CTC collapse once; cold default unchanged; GPU 0 + CPU tests/goldens; commit-final ~17.1 ms (20 s) vs cold ~38.7 ms on GPU 0, ~1.72 s vs ~4.40 s on CPU; architectural block limit documented |
-| `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | **Closed 2026-12-27 @ `508c5b7`** — half-streaming cached 1 s mel/AuT windows + decoder KV prefill, `cold` preset preserved; fixed shared WMMA residual aliasing; 26/26 stream==cold parity, 14/14 native stream, GPU 0 paced commit-final 51.2/235.5/395.7 ms (2/8/20 s); **CPU performance sweeps descoped per user direction**; recommendation: Granite fast English default/fallback, Qwen multilingual/quality default/fidelity fallback (not unconditional low-latency default yet) |
+| `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | **Closed 2026-12-27 @ `508c5b7`** — half-streaming cached 1 s mel/AuT windows + decoder KV prefill, `cold` preset preserved; fixed shared WMMA residual aliasing; 26/26 stream==cold parity, 14/14 native stream, GPU 0 paced commit-final 51.2/235.5/395.7 ms (2/8/20 s); **CPU performance sweeps descoped per user direction**; recommendation: Granite fast English default/fallback, Qwen multilingual/quality default/fidelity fallback (not unconditional low-latency default yet); direct warm native A/B (same host/binary, 20 ms paced) EOF→final half vs cold 70.6/69.6 ms (2 s, tied), 248.9/259.1 ms (8 s, 1.04×), 384.0/428.4 ms (20 s, 1.12×), exact equal transcripts; finite HTTP same-run warm p50 ~1% faster / ~2% slower / ~7% slower; active compute ~unchanged; docs `qwen3-asr-loom@46651fc` |
 | `sw-aw7.7` | Streaming model fan-out: Parakeet EOU / Kyutai / EOU score backends behind `loom.stream.v1` (later) | P2 | `.3` | After basics; normalized observation backends; policy sweeps on own recordings |
 
 Dependencies: `.2`←`.1`; `.3`←`.1`,`.2`; `.4`←`.3`; `.5`←`.1`; `.6`←`.1`;
@@ -314,6 +314,18 @@ performance sweeps **descoped per user direction**):
   `long_20s` 473.5/473.7 vs 440.7/441.6 ms (WER 0.0278); weighted WER 0.0323
   both. Native paced commit-final EOF→first-final: 51.2 / 235.5 / 395.7 ms
   for 2/8/20 s; active RTF 0.032–0.035.
+- **Direct warm native A/B (2026-12-27; same host/GPU 0, same
+  `loom-serve-voice@7591e62` binary, 20 ms paced packets, warmed):** EOF→first
+  final `half_stream` vs `cold` preset: `short_2s` 70.6 vs 69.6 ms (~tied),
+  `med_8s` 248.9 vs 259.1 ms (−10.1 ms, 1.04×), `long_20s` 384.0 vs 428.4 ms
+  (−44.3 ms, 1.12×); transcripts exact and equal. Active service compute
+  (`service_ms − input_wait_ms`): 77.6/279.3/519.0 vs 75.2/281.0/502.1 ms —
+  total work ~unchanged; half-streaming shifts completed-window/KV prefill
+  work into speech but final ≤8 s attention window + greedy decode remain.
+  Finite HTTP same-run warm p50/p95: 51.9/53.0 vs 52.4/52.9 (2 s, ~1% faster),
+  245.0/245.2 vs 240.1/240.7 (8 s, ~2% slower), 473.5/473.7 vs 440.7/441.6
+  (20 s, ~7% slower) — staging costs when there is no live overlap. Recorded
+  in `qwen3-asr-loom@46651fc` README/porting notes.
 - **Recommendation:** do **not** make Qwen3-ASR the unconditional
   low-latency default yet. Granite 470M half-streaming reports ~11.6–20.6 ms
   commit-final and ~0.95 GB weights vs Qwen ~51–396 ms commit and 4.08 GB;
