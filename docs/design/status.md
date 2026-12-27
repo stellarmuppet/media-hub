@@ -417,9 +417,11 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
      encode/cache, EOF tail finalize, cold unchanged; GPU 0 commit-final
      ~17.1 ms vs cold ~38.7 ms for 20 s, CPU ~1.72 s vs ~4.40 s; tests/
      goldens/guards/cancel; architectural 10.24 s block limit documented).
-     **`.6` Qwen3-ASR-1.7B half-streaming in progress**; evaluate Qwen3-ASR
-     as default ASR with Granite fast fallback optimizing
-     time-to-first-token/audio.
+     **`.6` Qwen3-ASR-1.7B half-streaming in progress**; heavy CPU
+     reference/benchmark trials **descoped per user direction
+     (2026-12-27)** (lightweight tests + brief GPU 0 evidence if quick;
+     default/fallback recommendation from available data vs Granite,
+     optimizing time-to-first-token/audio).
    - **`.4`** upstream alignment consult (`hrx-system #2056` `/v1/realtime`
      + native stream contract + public embedding/visibility gap from `.2`
      host bridge) once `.3` prototype exists; **`.7`** model/EOU fan-out
