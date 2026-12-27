@@ -119,7 +119,7 @@ Loom model packages / native continuing recognition stream semantics
 | `sw-aw7.2` | loom-serve-voice: bring up Moonshine Streaming Tiny backend (continuing input) and validate protocol | P1 | `.1` | **Closed 2026-12-27 @ `1f2b3b1`** — native Loom recognition stream service host on GPU 0 (`amdgpu://0`, no `gpu-lock`), transcript-only profile (`input_credit_frames=320`, `max_input_frames=655360`, 4 resident slots), exact reference transcript on `short.pcm` (open->complete ~1.29-1.35 s, first transcript ~0.09-0.17 s), concurrent/partial/silence/fixture-coexistence validated; `scripts/moonshine_smoke.py` client; upstream host bridge uses `@hrx` targets + `--nocheck_visibility` pending `.4` consult |
 | `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | **Closed 2026-12-27** — `[models.roles.asr_stream]` WS client (`crates/models/src/stream.rs`), deterministic policy, web PTT/Tap-to-Start worker (`crates/web/src/streaming.rs`), doctor/status role health, tests + GPU 0 live smoke (Moonshine tap-done + fixture auto-commit); Granite remains final; no partial captions/UI options |
 | `sw-aw7.4` | Upstream alignment consult: compare `loom.stream.v1` + Moonshine host with `hrx-system #2056 /v1/realtime` + native recognition stream | P2 | `.3` | Read-only study + concrete proposal; consult lead after prototype; no upstream writes |
-| `sw-aw7.5` | Granite Speech 470M half-streaming mode (continuing encode/cache, fast final) in `granite-speech-loom` | P1 | `.1` | Preserve cold path; GPU0 + x86 CPU tests/metrics; docs |
+| `sw-aw7.5` | Granite Speech 470M half-streaming mode (continuing encode/cache, fast final) in `granite-speech-loom` | P1 | `.1` | **Closed 2026-12-27 @ `51f683a` (code `22e2a82`)** — source-owned `half_streaming` option + `streaming`/`streaming_cpu` presets; blocks encode/cache greedily while speech streams, EOF finalizes tail/CTC collapse once; cold default unchanged; GPU 0 + CPU tests/goldens; commit-final ~17.1 ms (20 s) vs cold ~38.7 ms on GPU 0, ~1.72 s vs ~4.40 s on CPU; architectural block limit documented |
 | `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | Preserve cold path; measure first-token/commit-final vs Granite; recommend default/fallback policy |
 | `sw-aw7.7` | Streaming model fan-out: Parakeet EOU / Kyutai / EOU score backends behind `loom.stream.v1` (later) | P2 | `.3` | After basics; normalized observation backends; policy sweeps on own recordings |
 
@@ -229,6 +229,61 @@ Implemented in `sources/media-hub`:
 - **Privacy:** the Tap-to-Start window is explicit/bounded and only streams
   microphone audio to the local hub/streaming source; no idle/always-on mic
   and no raw audio to chat/LLM preserved.
+
+## Half-streaming ASR results — Granite Speech 470M (`sw-aw7.5`, 2026-12-27)
+
+Landed in `sources/granite-speech-loom@51f683a` (code `22e2a82`; cold path
+unchanged, no weights/fixtures tracked):
+
+- **Mode:** source-owned `half_streaming` preparation option and `streaming` /
+  `streaming_cpu` presets. Incoming 16 kHz mono audio packets fill a bounded
+  163,840-frame (10.24 s) input window = one 128-token encoder attention
+  block. Complete blocks encode while speech streams in; greedy CTC frame ids
+  are cached in request-owned state (~1.5 KiB, max 375). Explicit EOF encodes
+  only the trailing partial block and performs one CTC collapse/tokenizer
+  decode into a single finalized transcript event (`revision 1`, `final:true`,
+  coverage `[0, input_frames)`). Exact block boundaries / sub-70 ms tails
+  finalize via a small `granite_finalize` marker stage without re-encoding.
+- **Cold path:** `default`/`cpu` presets remain the unchanged full-context
+  single-encode path. Clips ≤10.24 s in streaming mode execute the same
+  single-block compute and produce bit-identical transcripts.
+- **Tests/evidence:** compile/registration 2 commands / 44 kernels 0
+  warnings/errors on gfx11 and `x86:avx2`; 17 kernel unit cases (2 frontend +
+  15 encoder) pass CPU and GPU 0, GPU 0 `--sanitizer=access` passes; cold
+  smoke/boundary unchanged; `smoke_asr.py` and `asr_boundary.py` pass on GPU 0
+  `streaming` and CPU `streaming_cpu`; new `test/streaming_asr.py` +
+  `test/streaming_golden.json` WebSocket suite passes both targets (goldens,
+  chunk-size invariance 160/317/1600/8000 frames, partial windows/exact
+  boundary/sub-70 ms tail/min tail, EOF, guards/recovery, sequential
+  reset/no leakage, empty EOF, cancel). Fixture WER unchanged
+  (`0 / 0.10 / 0.0278 / 0.0278`).
+- **Commit-final latency (`input.eof` → final transcript/completed):**
+  GPU 0 (`streaming`) `long_20s` ~17.1 ms vs cold ~38.7 ms (~2.2×), `asr_en`
+  15.05 s ~11.6 ms vs ~27.9 ms (~2.4×), realtime-paced 20 s 20.6 ms; CPU
+  (`streaming_cpu`) `long_20s` ~1.72 s vs cold ~4.40–4.54 s (~2.6×),
+  `asr_en` ~0.83–0.98 s vs ~3.35–3.38 s (~3.5×), block encode ~1.80 s hidden
+  behind 10.24 s boundary, realtime-paced commit-final 1.73 s. GPU 0 elastic
+  2 GiB: weights 946,249,728 B (~902.4 MiB), committed/peak ~1.01 GiB,
+  workspace ~80.7–84.1 MiB, streaming input ring 0.64 MiB vs cold 1.92 MiB.
+- **Architectural limit:** bidirectional attention inside a 128-token block
+  plus cross-layer depthwise-conv coupling makes the encoder non-causal
+  within a block; exact incremental compute inside a partial block is
+  impossible and smaller blocks (64/32/16 tokens) degraded transcripts
+  sharply. So ≤10.24 s clips get no commit speedup (same as cold); longer
+  clips pay only the trailing ≤10.24 s tail at commit.
+- **Host compatibility:** the model card works through the existing generic
+  `loom-serve-voice --moonshine-model/--moonshine-preset` slot (model id
+  `ibm-granite/granite-speech-5.0-470m-turboctc`, transcript-only, 16 kHz mono
+  PCM16, `max_input_frames=480000`, `input_credit_frames=163840`, single
+  final event at EOF). Upstream `loom-serve` accepts the committed `.cxx` card
+  directly; our POC `loom-serve-voice` binary lacks the C++ importer, so WS
+  tests used a git-ignored `loom-import-cxx` `.loom` test card. Observed POC
+  host caveat: cancel/post-admission protocol error can leave the single
+  resident row busy in the current `loom-serve-voice` binary until a service
+  advance; completed streams reuse it normally (upstream `loom-serve`
+  cancel/disconnect boundary passes). Tracked as a POC follow-up; commands/
+  results in `granite-speech-loom` `README.md`, `docs/porting-notes.md`,
+  `docs/cxx-authoring-notes.md`.
 
 ## First spike definition (`.1` → `.3`)
 

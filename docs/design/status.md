@@ -265,9 +265,14 @@ Locked / decided for v0:
   error fallback, doctor/status stream role health, tests + GPU 0 live smoke
   (Moonshine tap-done exact Granite transcript ~2.43 s; fixture auto
   `fallback_timeout` commit at ~0.73 s with 19 activity/19 observation/28
-  transcript events, final Granite transcript ~0.75 s). Next ready:
-  `.5`/`.6` half-streaming models (in progress), then `.4` upstream alignment
-  consult and `.7` EOU/activity fan-out. **Half-streaming required** for Granite 470M and Qwen3-ASR-1.7B (feed packets to
+  transcript events, final Granite transcript ~0.75 s). **`.5` closed @
+  `51f683a` (code `22e2a82`)**: Granite 470M half-streaming (`streaming`/
+  `streaming_cpu` presets; block-wise encode/cache + EOF tail finalize;
+  cold unchanged; GPU 0 commit-final ~17.1 ms vs cold ~38.7 ms for 20 s, CPU
+  ~1.72 s vs ~4.40 s; tests/goldens/guards/cancel; architectural 10.24 s
+  block limit documented). `.6` Qwen3-ASR half-streaming in progress; then
+  `.4` upstream alignment consult and `.7` EOU/activity fan-out.
+  **Half-streaming required** for Granite 470M and Qwen3-ASR-1.7B (feed packets to
   encode/cache, fast final at commit); if latency hides well, Qwen3-ASR
   becomes default ASR with Granite fast fallback, optimizing
   time-to-first-token/audio. Align with upstream `#2056` `/v1/realtime` and
@@ -408,10 +413,12 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
      bloat, tests + GPU 0 live smoke (Moonshine tap_done and fixture
      fallback_timeout auto-commit). Findings/design questions recorded in
      `streaming-audio.md` for `.4`.
-   - **`.5`** Granite 470M and **`.6`** Qwen3-ASR-1.7B half-streaming modes
-     (continuing audio encode/cache, fast final at commit) can proceed in
-     their model repos now that `.1` wire contract is concrete; evaluate
-     Qwen3-ASR as default ASR with Granite fast fallback optimizing
+   - **`.5` Granite 470M half-streaming closed @ `51f683a`** (block-wise
+     encode/cache, EOF tail finalize, cold unchanged; GPU 0 commit-final
+     ~17.1 ms vs cold ~38.7 ms for 20 s, CPU ~1.72 s vs ~4.40 s; tests/
+     goldens/guards/cancel; architectural 10.24 s block limit documented).
+     **`.6` Qwen3-ASR-1.7B half-streaming in progress**; evaluate Qwen3-ASR
+     as default ASR with Granite fast fallback optimizing
      time-to-first-token/audio.
    - **`.4`** upstream alignment consult (`hrx-system #2056` `/v1/realtime`
      + native stream contract + public embedding/visibility gap from `.2`
