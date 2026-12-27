@@ -551,10 +551,14 @@ dependencies = [
 name = "media-hub-models"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "media-hub-audio",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 //! malformed events, limits, and conversation reset.
 
 use futures_util::{SinkExt, StreamExt};
+use media_hub_models::stream::{StreamClientConfig, StreamPolicyConfig};
 use media_hub_models::{SpeechRequest, SpeechStreamResult};
 use media_hub_protocol::surface::{
     SurfaceFrameHeader, SurfaceFrameKind, SurfaceSampleFormat, SURFACE_HEADER_BYTES,
@@ -13,10 +14,12 @@ use media_hub_voice::{
     VoicePipeline,
 };
 use media_hub_web::attachments::sha256_hex;
-use media_hub_web::{AttachmentStore, EventSink, PipelineFactory, WebConfig, WebRuntime};
+use media_hub_web::{
+    AttachmentStore, EventSink, PipelineFactory, StreamingAsrConfig, WebConfig, WebRuntime,
+};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -269,6 +272,16 @@ async fn start_server_config(
     chat: Arc<FakeChat>,
     tts: Arc<FakeTts>,
 ) -> TestServer {
+    start_server_config_stream(config, asr, chat, tts, None).await
+}
+
+async fn start_server_config_stream(
+    config: WebConfig,
+    asr: Arc<FakeAsr>,
+    chat: Arc<FakeChat>,
+    tts: Arc<FakeTts>,
+    stream_asr: Option<StreamingAsrConfig>,
+) -> TestServer {
     let tmp = tempfile::tempdir().unwrap();
     let sink = Arc::new(RecordingSink::default());
     let factory = Arc::new(FakeFactory {
@@ -277,9 +290,12 @@ async fn start_server_config(
         tts: tts.clone(),
     });
     let store = Arc::new(AttachmentStore::new(tmp.path().join("attachments")));
-    let runtime = Arc::new(
-        WebRuntime::new(config, factory, Some(sink.clone())).with_attachment_store(store.clone()),
-    );
+    let mut runtime =
+        WebRuntime::new(config, factory, Some(sink.clone())).with_attachment_store(store.clone());
+    if let Some(stream_asr) = stream_asr {
+        runtime = runtime.with_stream_asr(stream_asr);
+    }
+    let runtime = Arc::new(runtime);
     let listener = media_hub_web::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (shutdown, rx) = watch::channel(false);
@@ -1354,5 +1370,289 @@ async fn ws_turns_reference_uploaded_attachments_and_validate_limits() {
         assert_eq!(turn_event.2["attachment_ids"].as_array().unwrap().len(), 2);
     }
 
+    server.stop().await;
+}
+
+#[derive(Default)]
+struct FakeStreamStats {
+    open_model: Mutex<Option<String>>,
+    audio_frames: AtomicU64,
+    acks: AtomicU64,
+}
+
+#[derive(Clone, Copy)]
+enum FakeStreamMode {
+    TurnComplete,
+    ErrorThenIdle,
+}
+
+fn stream_ws_connect(addr: SocketAddr) -> StreamClientConfig {
+    StreamClientConfig {
+        endpoint: format!("ws://{addr}/v1/stream"),
+        model: "fixture".to_owned(),
+        ..StreamClientConfig::default()
+    }
+}
+
+fn stream_policy(action_delay_ms: u64) -> StreamPolicyConfig {
+    StreamPolicyConfig {
+        action_delay_ms,
+        ..StreamPolicyConfig::default()
+    }
+}
+
+async fn spawn_fake_stream_server(
+    mode: FakeStreamMode,
+) -> (SocketAddr, Arc<FakeStreamStats>, JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stats = Arc::new(FakeStreamStats::default());
+    let stats_for_task = stats.clone();
+    let task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let open = match ws.next().await.unwrap().unwrap() {
+            Message::Text(text) => serde_json::from_str::<Value>(text.as_str()).unwrap(),
+            other => panic!("expected stream.open, got {other:?}"),
+        };
+        *stats_for_task.open_model.lock().unwrap() = open["model"].as_str().map(str::to_owned);
+        send_json(
+            &mut ws,
+            json!({
+                "type": "opened",
+                "protocol": "loom.stream.v1",
+                "stream_id": "s-fake",
+                "request_id": open["request_id"],
+                "model": "fixture",
+                "outputs": ["transcript", "activity", "observation"],
+                "stream_geometry": {"sample_rate": 16000, "channels": 1, "format": "pcm16le"},
+                "limits": {"max_input_frames": 655360, "input_credit_frames": 16000, "max_unacked_events": 64}
+            }),
+        )
+        .await;
+        send_json(&mut ws, json!({"type": "input.credit", "frames": 16000})).await;
+        let mut sent = false;
+        loop {
+            let Some(message) = ws.next().await else {
+                break;
+            };
+            let Ok(message) = message else {
+                break;
+            };
+            match message {
+                Message::Binary(bytes) => {
+                    assert!(bytes.len() > 16);
+                    assert_eq!(&bytes[..4], &[1, 1, 1, 1]);
+                    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 16000);
+                    let frames = (bytes.len() - 16) as u64 / 2;
+                    stats_for_task
+                        .audio_frames
+                        .fetch_add(frames, Ordering::SeqCst);
+                    send_json(&mut ws, json!({"type": "input.credit", "frames": frames})).await;
+                    if !sent {
+                        sent = true;
+                        match mode {
+                            FakeStreamMode::TurnComplete => {
+                                send_json(
+                                    &mut ws,
+                                    json!({"type": "transcript", "seq": 1, "segment_id": 0, "revision": 1, "final": false, "text": "stream partial must not surface", "begin_frame": 0, "end_frame": frames}),
+                                )
+                                .await;
+                                send_json(
+                                    &mut ws,
+                                    json!({"type": "activity", "seq": 2, "begin_frame": 0, "end_frame": frames, "speech_probability": 0.9}),
+                                )
+                                .await;
+                                send_json(
+                                    &mut ws,
+                                    json!({"type": "observation", "seq": 3, "name": "turn_complete", "value": 0.95, "frame": frames, "window": {"begin_frame": 0, "end_frame": frames}}),
+                                )
+                                .await;
+                            }
+                            FakeStreamMode::ErrorThenIdle => {
+                                send_json(
+                                    &mut ws,
+                                    json!({"type": "error", "code": "source_error", "message": "synthetic stream failure", "retryable": false}),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+                Message::Text(text) => {
+                    let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if value["type"] == "events.ack" {
+                        if let Some(seq) = value["up_to_seq"].as_u64() {
+                            stats_for_task.acks.fetch_max(seq, Ordering::SeqCst);
+                        }
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    });
+    (addr, stats, task)
+}
+
+async fn wait_for_event(sink: &Arc<RecordingSink>, kind: &str, timeout: Duration) -> Value {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Some(payload) = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(event_kind, _, _)| event_kind == kind)
+            .map(|(_, _, payload)| payload.clone())
+        {
+            return payload;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for event '{kind}'");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_streaming_policy_commit_uses_final_asr_without_partial_captions() {
+    let (stream_addr, stream_stats, stream_task) =
+        spawn_fake_stream_server(FakeStreamMode::TurnComplete).await;
+    let asr = Arc::new(FakeAsr::new("final granite transcript"));
+    let chat = Arc::new(FakeChat::new(&["Streaming reply."]));
+    let tts = Arc::new(FakeTts::new(&[&[1, 2, 3, 4]]));
+    let stream_asr = StreamingAsrConfig {
+        client: stream_ws_connect(stream_addr),
+        policy: stream_policy(100),
+    };
+    let server = start_server_config_stream(
+        web_config(8 * 1024 * 1024),
+        asr.clone(),
+        chat.clone(),
+        tts.clone(),
+        Some(stream_asr),
+    )
+    .await;
+
+    let mut ws = ws_connect(server.addr).await;
+    handshake(&mut ws).await;
+    send_json(&mut ws, json!({"type": "ptt.down"})).await;
+    let listening = recv_json(&mut ws).await;
+    assert_eq!(listening["type"], "state");
+    assert_eq!(listening["state"], "listening");
+    let generation = listening["generation"].as_u64().unwrap() as u32;
+    assert_eq!(listening["turn_id"], 1);
+
+    let pcm = tone_pcm16(2_400);
+    send_binary(&mut ws, input_frame(generation, 0, &pcm)).await;
+
+    // The server's transcript/activity/observation events feed the policy;
+    // only the final Granite transcript reaches the surface.
+    let mut saw_thinking = false;
+    let mut transcript = None;
+    for _ in 0..12 {
+        let message = recv_json(&mut ws).await;
+        match message["type"].as_str() {
+            Some("state") => {
+                if message["state"] == "thinking" {
+                    saw_thinking = true;
+                }
+            }
+            Some("transcript") => {
+                assert_eq!(message["text"], "final granite transcript", "{message}");
+                assert_eq!(message["final"], true);
+                assert_eq!(message["source"], "asr");
+                transcript = Some(message);
+                break;
+            }
+            Some("error") => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    }
+    assert!(saw_thinking, "policy commit should enter thinking");
+    let transcript = transcript.expect("final transcript");
+    assert_eq!(transcript["turn_id"], 1);
+    assert_eq!(
+        *stream_stats.open_model.lock().unwrap(),
+        Some("fixture".to_owned())
+    );
+    assert!(stream_stats.audio_frames.load(Ordering::SeqCst) > 0);
+    assert!(stream_stats.acks.load(Ordering::SeqCst) >= 3);
+    let open = wait_for_event(&server.sink, "web.stream.open", Duration::from_secs(1)).await;
+    assert_eq!(open["stream_id"], "s-fake");
+    assert_eq!(open["sample_rate"], 16000);
+    let commit = wait_for_event(&server.sink, "web.stream.commit", Duration::from_secs(1)).await;
+    assert_eq!(commit["reason"], "turn_complete");
+    assert_eq!(commit["turn_id"], 1);
+    assert_eq!(commit["stream_id"], "s-fake");
+    assert_eq!(commit["transcript_events"], 1);
+    assert_eq!(commit["activity_events"], 1);
+    assert_eq!(commit["observation_events"], 1);
+    {
+        let events = server.sink.events.lock().unwrap();
+        assert!(!events.iter().any(|(kind, _, payload)| {
+            kind == "web.transcript" && payload["text"] == "stream partial must not surface"
+        }));
+    }
+    assert_eq!(
+        asr.wavs.lock().unwrap().len(),
+        1,
+        "final Granite path ran once"
+    );
+    stream_task.abort();
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_streaming_error_falls_back_to_tap_done_final_asr() {
+    let (stream_addr, stream_stats, stream_task) =
+        spawn_fake_stream_server(FakeStreamMode::ErrorThenIdle).await;
+    let asr = Arc::new(FakeAsr::new("fallback granite transcript"));
+    let chat = Arc::new(FakeChat::new(&["Fallback reply."]));
+    let tts = Arc::new(FakeTts::new(&[&[9, 8, 7, 6]]));
+    let stream_asr = StreamingAsrConfig {
+        client: stream_ws_connect(stream_addr),
+        policy: stream_policy(100),
+    };
+    let server = start_server_config_stream(
+        web_config(8 * 1024 * 1024),
+        asr.clone(),
+        chat.clone(),
+        tts.clone(),
+        Some(stream_asr),
+    )
+    .await;
+
+    let mut ws = ws_connect(server.addr).await;
+    handshake(&mut ws).await;
+    send_json(&mut ws, json!({"type": "ptt.down"})).await;
+    let listening = recv_json(&mut ws).await;
+    assert_eq!(listening["state"], "listening");
+    let generation = listening["generation"].as_u64().unwrap() as u32;
+    send_binary(&mut ws, input_frame(generation, 0, &tone_pcm16(2_400))).await;
+
+    // A streaming error is logged but does not drop the buffered window.
+    let stream_error =
+        wait_for_event(&server.sink, "web.stream.error", Duration::from_secs(2)).await;
+    assert!(stream_error["message"]
+        .as_str()
+        .unwrap()
+        .contains("synthetic stream failure"));
+    assert!(stream_stats.audio_frames.load(Ordering::SeqCst) > 0);
+
+    // Tap Done (ptt.up) still commits via the full-context final ASR path.
+    send_json(&mut ws, json!({"type": "ptt.up"})).await;
+    let thinking = recv_json(&mut ws).await;
+    assert_eq!(thinking["type"], "state");
+    assert_eq!(thinking["state"], "thinking");
+    let transcript = recv_json(&mut ws).await;
+    assert_eq!(transcript["type"], "transcript");
+    assert_eq!(transcript["text"], "fallback granite transcript");
+    assert_eq!(transcript["final"], true);
+    let commit = wait_for_event(&server.sink, "web.stream.commit", Duration::from_secs(1)).await;
+    assert_eq!(commit["reason"], "tap_done");
+    assert_eq!(asr.wavs.lock().unwrap().len(), 1);
+    stream_task.abort();
     server.stop().await;
 }

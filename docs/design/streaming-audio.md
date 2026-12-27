@@ -117,7 +117,7 @@ Loom model packages / native continuing recognition stream semantics
 | --- | --- | --- | --- | --- |
 | `sw-aw7.1` | loom-serve-voice: protocol shell (`loom.stream.v1`) + fixture-backed streaming server + conformance tests | P1 | — | **Closed 2026-12-27 @ `aaae625`** — fixture protocol shell + WebSocket `/v1/stream` server + 5 tests, `./scripts/ci.sh` passes |
 | `sw-aw7.2` | loom-serve-voice: bring up Moonshine Streaming Tiny backend (continuing input) and validate protocol | P1 | `.1` | **Closed 2026-12-27 @ `1f2b3b1`** — native Loom recognition stream service host on GPU 0 (`amdgpu://0`, no `gpu-lock`), transcript-only profile (`input_credit_frames=320`, `max_input_frames=655360`, 4 resident slots), exact reference transcript on `short.pcm` (open->complete ~1.29-1.35 s, first transcript ~0.09-0.17 s), concurrent/partial/silence/fixture-coexistence validated; `scripts/moonshine_smoke.py` client; upstream host bridge uses `@hrx` targets + `--nocheck_visibility` pending `.4` consult |
-| `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | **Ready now**; narrow hub client/role; tap-opened bounded window; deterministic policy; Granite remains final for spike; minimal UI |
+| `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | **Closed 2026-12-27** — `[models.roles.asr_stream]` WS client (`crates/models/src/stream.rs`), deterministic policy, web PTT/Tap-to-Start worker (`crates/web/src/streaming.rs`), doctor/status role health, tests + GPU 0 live smoke (Moonshine tap-done + fixture auto-commit); Granite remains final; no partial captions/UI options |
 | `sw-aw7.4` | Upstream alignment consult: compare `loom.stream.v1` + Moonshine host with `hrx-system #2056 /v1/realtime` + native recognition stream | P2 | `.3` | Read-only study + concrete proposal; consult lead after prototype; no upstream writes |
 | `sw-aw7.5` | Granite Speech 470M half-streaming mode (continuing encode/cache, fast final) in `granite-speech-loom` | P1 | `.1` | Preserve cold path; GPU0 + x86 CPU tests/metrics; docs |
 | `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | Preserve cold path; measure first-token/commit-final vs Granite; recommend default/fallback policy |
@@ -129,6 +129,107 @@ the tracker; streaming audio may reshape their surfaces/turn-loop internals,
 not delete them. `sw-gra.8` (Nemotron streaming port) and `sw-gra.10`
 (Parakeet EOU port) are wave-2 candidates that `.7` may draw on.
 
+## Tap-to-Start hub integration (`sw-aw7.3`, 2026-12-27)
+
+Implemented in `sources/media-hub`:
+
+- **Streaming recognition role (`[models.roles.asr_stream]`)**:
+  - `media-hub-models::stream` implements a candidate `loom.stream.v1`
+    WebSocket client (`StreamClientConfig`/`StreamConnection`): `stream.open`
+    with model/input geometry/optional language/prompt/outputs, `opened`
+    capabilities/geometry/limits, `input.credit` accounting, binary 16-byte
+    header PCM16 frames (contiguous `start_frame`), cumulative `events.ack`,
+    `input.eof`, `cancel`, typed transcript/activity/observation events,
+    terminal `completed` stats and `error`/`closed` handling.
+  - `Pcm16Resampler` wraps the existing `media-hub-audio` windowed-sinc
+    resampler (surface 24 kHz → model geometry, e.g. 16 kHz); tests cover
+    resampled frame geometry and credit enforcement.
+  - Role config requires an explicit `ws://` endpoint (e.g.
+    `ws://127.0.0.1:8088/v1/stream`) and deployment (`moonshine`, `fixture`,
+    later default ASR model). `crates/hub/src/models.rs::role_health` probes
+    the streaming endpoint over TCP and returns an `adapter:"stream"`,
+    `protocol:"loom.stream.v1"` model entry for `doctor`/`models status`.
+  - `examples/poc-voice.toml` has a commented example role. Invalid
+    `asr_stream` endpoint/policy config fails config validation.
+- **Deterministic hub policy (`StreamPolicy`)**:
+  - `turn_complete` observation `>= turn_complete_threshold` (default 0.8)
+    arms commit after `action_delay_ms` (default 200); a below-threshold
+    observation before the deadline disarms it.
+  - `activity` speech probability `>= speech_threshold` (default 0.5) marks
+    speech; trailing silence for `fallback_timeout_ms` (default 3000, 0
+    disables) commits (`fallback_timeout`); resumed speech clears the timer.
+  - `hard_max_ms` (default 30000) auto-commits the bounded window
+    (`hard_max`); Tap Done commits (`tap_done`); user cancel returns
+    `Cancel(cancelled)`.
+  - Pure policy unit tests cover threshold/action delay/disarm, fallback
+    timeout with resumed speech, hard cap, tap-done/cancel, config parsing.
+- **Web surface integration (minimal UI, no option bloat)**:
+  - The existing toggle PTT button is the explicit **Tap-to-Start / Tap-to-Done**
+    bounded listening window when `asr_stream` is configured (no idle mic, no
+    new toggle/beta/options; surfaces unchanged otherwise). Half-duplex PTT
+    while speaking still cancels TTS and starts a fresh listening generation.
+  - While listening, the hub buffers the 24 kHz mono PCM16 utterance as before
+    and a background worker (`crates/web/src/streaming.rs`) resamples/forwards
+    audio under credits, consumes/acks typed server events, feeds policy, and
+    emits `web.stream.open` / `web.stream.commit` / `web.stream.cancel` /
+    `web.stream.error` trace events with event counts/timing. Stale
+    generation notices are ignored; worker tasks are aborted when the
+    listening window closes/is replaced/cancelled.
+  - Policy/user commit closes streaming and triggers the **existing final
+    transcript path (Granite `/v1/audio/transcriptions` full-context WAV) →
+    chat → gate → TTS**; streaming transcript revisions never become
+    user-visible captions. On streaming connect/transport error the worker
+    records `web.stream.error` and keeps the buffered listening window so Tap
+    Done still commits via final Granite (graceful fallback).
+  - Existing web tests cover auto commit via `turn_complete` observation
+    (asserts final Granite transcript, no partial caption, acks/credits
+    observed, event counts) and stream error → Tap Done fallback. Full
+    `./scripts/ci.sh` (fmt + clippy + all workspace tests) passes.
+- **Live GPU 0 smoke (2026-12-27, Moonshine `loom-serve-voice` on
+  `--device=amdgpu://0`, no `gpu-lock`; existing POC Granite/TTS loom-serve at
+  `:18084`)**:
+  - Moonshine real backend via hub web `/ws`: `web.stream.open` model
+    `moonshine`/`loom.stream.v1` 16 kHz; Tap Done at 2.4 s → policy commit
+    `tap_done` → final Granite transcript
+    `"Good day. Streaming speech should remain clear when the listener
+    interrupts."`; states `listening → thinking`; total ~2.43 s.
+  - Fixture backend auto-policy (fallback silence): `web.stream.open` model
+    `fixture`; 19 activity, 19 observation, 28 transcript events consumed +
+    acked; `web.stream.commit` reason `fallback_timeout` at 733 ms; final
+    Granite transcript same reference text; states `listening → thinking`;
+    total ~0.75 s (audio sent + 1 s trailing silence).
+  - `doctor` and `models.health` report `asr_stream=moonshine@ws://…[ready]`
+    alongside Granite/TTS/chat roles.
+
+### Findings / design questions for `.4` upstream consultation
+
+- **Moonshine emits transcript only.** No activity/observation EOU signal, so
+  auto-policy cannot fire from Moonshine alone; Tap Done and `hard_max` bound
+  the window (fixture/scripted/future `.7` EOU backends exercise auto-commit).
+  Need model fan-out (§ `.7`) or a separate local VAD/EOU source for full
+  hands-free Tap-to-Start; evaluate whether VAD/activity belongs in
+  `loom.stream.v1` source capabilities or hub-local DSP first.
+- **Policy clocks are event-arrival wall time** (`now_ms` since stream open in
+  the worker); upstream/EOU sources that annotate frame/horizon times may want
+  policy deadlines tied to audio frame time for deterministic replay/offline
+  sweeps. Consider exposing both in observation events or trace.
+- **Wire/role naming:** `asr_stream` is hub-local; upstream `/v1/realtime`
+  `#2056` alignment should decide whether the stream profile is a nested
+  recognition stream or a top-level realtime session and how hub role config
+  maps. Current endpoint is explicit `ws://` local only (no `wss://` client in
+  hub; Tailscale Serve terminates TLS at the web surface → hub loopback).
+- **Cancellation/cleanup:** hub worker abort closes the WS (server implicit
+  cancel); explicit `cancel` is sent by worker on policy commit/error. Upstream
+  may want a graceful close/half-close guarantee and metrics/trace for
+  dropped frames when the 256-message audio queue overflows.
+- **Final transcript-of-record** stays a separate full-context Granite call
+  (`asr` role); half-streaming Qwen3-ASR/Granite commit path (`sw-aw7.5`/`.6`)
+  should later be evaluated as the commit decode source while keeping the same
+  policy/observation boundary.
+- **Privacy:** the Tap-to-Start window is explicit/bounded and only streams
+  microphone audio to the local hub/streaming source; no idle/always-on mic
+  and no raw audio to chat/LLM preserved.
+
 ## First spike definition (`.1` → `.3`)
 
 1. `.1` (**done** 2026-12-27 @ `aaae625`): protocol shell + deterministic
@@ -139,13 +240,14 @@ not delete them. `sw-gra.8` (Nemotron streaming port) and `sw-gra.10`
    stream/service semantics; transcript revisions/finals/stats over
    `loom.stream.v1`; GPU 0 (`amdgpu://0`, no `gpu-lock`) evidence recorded in
    `loom-serve-voice/docs/spike.md` (CPU reference unavailable upstream).
-3. `.3` (**ready, next**): hub client role + explicit Tap-to-Start bounded
-   listening window + deterministic observation/policy spike; existing
-   Granite full-context final for the spike; minimal UI (no chatty option/
-   beta). Note Moonshine currently emits transcript only (no EOU observation);
-   fixture/scripted fake server can supply `activity`/`observation` until
-   model fan-out. Hub should send Moonshine-compatible request context
-   (omit language/prompt or `"en"` and no prompt) when targeting Moonshine.
+3. `.3` (**done** 2026-12-27): hub streaming recognition role + explicit
+   Tap-to-Start bounded listening window + deterministic policy; existing
+   Granite full-context final for the spike; minimal UI (existing toggle PTT,
+   no chatty option/beta); tests + live Moonshine/fixture GPU 0 smoke
+   recorded above. Note Moonshine emits transcript only (no EOU observation);
+   fixture/scripted fake server exercise `activity`/`observation` auto-commit
+   until model fan-out; hub sends Moonshine-compatible request context when
+   configured (omit language/prompt or `"en"` and no prompt).
 4. `.4`: prototype-driven upstream alignment consultation.
 5. `.5`/`.6` model package half-streaming tasks can proceed in parallel after
    `.1` establishes the continuing-stream contract.

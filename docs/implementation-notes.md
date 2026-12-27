@@ -986,3 +986,47 @@ when plain Serve config is denied.
   `docs/runbook-web.md`. The helper/services may be left running for use
   (GPU 0 media only, no `gpu-lock`; GPU 1 untouched).
 
+
+
+## Streaming audio back-plane (sw-aw7.1–.3, 2026-12-27)
+
+- **`.1`/`.2`** in `sources/loom-serve-voice` (`aaae625`, `1f2b3b1`): candidate
+  `loom.stream.v1` fixture protocol server + Moonshine Streaming Tiny
+  continuing-input backend over the native Loom recognition stream service on
+  GPU 0 (`amdgpu://0`, no `gpu-lock`); reference CLI and stdlib smoke client
+  `scripts/moonshine_smoke.py`. See `loom-serve-voice/docs/spike.md` for
+  timing/transcript evidence.
+- **`.3`** in `sources/media-hub`:
+  - `crates/models/src/stream.rs`: `loom.stream.v1` async WebSocket client
+    (open/opened geometry/limits, credits, 16-byte binary PCM frames,
+    `events.ack`, `input.eof`, `cancel`, typed transcript/activity/observation
+    events, completed stats/errors), `Pcm16Resampler` (24 kHz → model rate),
+    deterministic `StreamPolicy` (`turn_complete_threshold`, `action_delay_ms`,
+    `speech_threshold`, `fallback_timeout_ms`, `hard_max_ms`, tap_done/cancel).
+  - `crates/web/src/streaming.rs` + `session.rs`: optional `StreamingAsrConfig`
+    on `WebRuntime`; existing toggle PTT is the explicit Tap-to-Start/Tap-Done
+    bound when `[models.roles.asr_stream]` is configured. Streaming worker
+    resamples/forwards buffered 24 kHz PCM16 under credits, consumes/acks
+    typed events into policy, logs `web.stream.open/commit/cancel/error`
+    (counts/timing), ignores stale generations, aborts on window close; policy
+    or user commit invokes the existing Granite full-context final ASR path;
+    streaming failures keep buffered audio for Tap Done fallback; no partial
+    captions or new UI options.
+  - `crates/hub`: `[models.roles.asr_stream]` validation (explicit `ws://`
+    endpoint + policy options), `doctor`/`models.health` stream role probe
+    (`adapter:"stream"`, `protocol:"loom.stream.v1"`), web runtime wiring;
+    commented example in `examples/poc-voice.toml`.
+  - Tests: models policy/client scripted fake WebSocket server (resampling,
+    credits/flow-control, events/acks, EOF/completed, open error); web
+    integration tests auto-commit via `turn_complete` observation (asserts
+    final Granite transcript, no partial caption, acks/credits, event counts)
+    and streaming error → Tap Done fallback; `./scripts/ci.sh` passes.
+  - Live GPU 0 smoke (Moonshine `loom-serve-voice` on `amdgpu://0`, existing
+    Granite/TTS loom-serve `:18084`): Tap Done Moonshine → `web.stream.open`
+    `moonshine`/16 kHz, commit `tap_done`, final Granite transcript exact
+    reference text, ~2.43 s including 2.4 s wait; fixture auto policy →
+    `web.stream.commit` `fallback_timeout` at 733 ms with 19 activity / 19
+    observation / 28 transcript events acked, final Granite transcript exact
+    reference text, ~0.75 s total. `doctor`/`models.health` show `asr_stream`
+    ready. Findings/questions for `.4` in
+    `docs/design/streaming-audio.md#findings--design-questions-for-4-upstream-consultation`.

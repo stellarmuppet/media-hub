@@ -5,6 +5,7 @@
 
 use crate::attachments::AttachmentInfo;
 use crate::http::PrefixedStream;
+use crate::streaming::{spawn_stream_worker, StreamNotice, StreamingHandle};
 use crate::WebRuntime;
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
@@ -44,7 +45,7 @@ enum Status {
     Speaking,
 }
 
-enum Inbound {
+pub(crate) enum Inbound {
     Ws(Message),
     WsError(String),
     Closed,
@@ -57,6 +58,11 @@ enum Inbound {
         turn_id: u64,
         generation: u32,
     },
+    Stream {
+        turn_id: u64,
+        generation: u32,
+        notice: StreamNotice,
+    },
 }
 
 struct Listening {
@@ -66,6 +72,7 @@ struct Listening {
     pcm: Vec<u8>,
     frames_24k: u64,
     attachments: Vec<AttachmentInfo>,
+    stream: Option<StreamingHandle>,
 }
 
 struct ActiveTurn {
@@ -473,6 +480,9 @@ impl Session {
                         Some(Inbound::Done { turn_id, generation }) => {
                             self.handle_turn_done(sink, turn_id, generation).await?;
                         }
+                        Some(Inbound::Stream { turn_id, generation, notice }) => {
+                            self.handle_stream_notice(sink, turn_id, generation, notice).await?;
+                        }
                     }
                 }
             }
@@ -788,6 +798,14 @@ impl Session {
             );
         }
         let turn_id = self.allocate_turn();
+        let stream = self.runtime.stream_asr.as_ref().map(|config| {
+            spawn_stream_worker(
+                Arc::clone(config),
+                turn_id,
+                new_generation,
+                self.inbound_tx.clone(),
+            )
+        });
         self.listening = Some(Listening {
             turn_id,
             generation: new_generation,
@@ -795,6 +813,7 @@ impl Session {
             pcm: Vec::new(),
             frames_24k: 0,
             attachments: attachments.clone(),
+            stream,
         });
         self.status = Status::Listening;
         send_state(sink, "listening", new_generation, Some(turn_id)).await?;
@@ -805,6 +824,17 @@ impl Session {
     async fn handle_ptt_up<S>(
         &mut self,
         sink: &mut SplitSink<WebSocketStream<S>, Message>,
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.handle_ptt_up_with_commit(sink, None).await
+    }
+
+    async fn handle_ptt_up_with_commit<S>(
+        &mut self,
+        sink: &mut SplitSink<WebSocketStream<S>, Message>,
+        stream_commit: Option<(&str, u64)>,
     ) -> io::Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin,
@@ -875,6 +905,22 @@ impl Session {
             )
             .await;
         };
+        if stream_commit.is_none() && listening.stream.is_some() {
+            let elapsed_ms = listening
+                .started
+                .elapsed()
+                .as_millis()
+                .min(u64::MAX as u128) as u64;
+            self.record(
+                "web.stream.commit",
+                json!({
+                    "turn_id": listening.turn_id,
+                    "generation": listening.generation,
+                    "reason": "tap_done",
+                    "elapsed_ms": elapsed_ms,
+                }),
+            );
+        }
         let wav = pcm16_mono_to_wav(&listening.pcm, SAMPLE_RATE);
         let record_ms = listening.started.elapsed().as_secs_f64() * 1000.0;
         let attachment_ids: Vec<&str> = listening
@@ -1248,8 +1294,129 @@ impl Session {
         if let Some(listening) = self.listening.as_mut() {
             listening.pcm.extend_from_slice(payload);
             listening.frames_24k += (payload.len() / 2) as u64;
+            if let Some(stream) = &listening.stream {
+                // Bound per-session queue; drop only if the streaming worker
+                // is slower than real time (final ASR still has full buffer).
+                if let Err(err) = stream.audio_tx.try_send(payload.to_vec()) {
+                    tracing::debug!(%err, "stream audio queue dropped a frame");
+                }
+            }
         }
         Ok(())
+    }
+
+    async fn handle_stream_notice<S>(
+        &mut self,
+        sink: &mut SplitSink<WebSocketStream<S>, Message>,
+        turn_id: u64,
+        generation: u32,
+        notice: StreamNotice,
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let matches = self.status == Status::Listening
+            && self.listening.as_ref().is_some_and(|listening| {
+                listening.turn_id == turn_id && listening.generation == generation
+            });
+        if !matches {
+            // Stale events from a superseded listening window are ignored.
+            return Ok(());
+        }
+        match notice {
+            StreamNotice::Opened {
+                stream_id,
+                sample_rate,
+                channels,
+                model,
+            } => {
+                self.record(
+                    "web.stream.open",
+                    json!({
+                        "turn_id": turn_id,
+                        "generation": generation,
+                        "stream_id": stream_id,
+                        "model": model,
+                        "sample_rate": sample_rate,
+                        "channels": channels,
+                        "protocol": media_hub_models::STREAM_PROTOCOL,
+                    }),
+                );
+                Ok(())
+            }
+            StreamNotice::Commit {
+                reason,
+                elapsed_ms,
+                stream_id,
+                transcript_events,
+                activity_events,
+                observation_events,
+            } => {
+                self.record(
+                    "web.stream.commit",
+                    json!({
+                        "turn_id": turn_id,
+                        "generation": generation,
+                        "reason": reason,
+                        "elapsed_ms": elapsed_ms,
+                        "stream_id": stream_id,
+                        "transcript_events": transcript_events,
+                        "activity_events": activity_events,
+                        "observation_events": observation_events,
+                    }),
+                );
+                self.handle_ptt_up_with_commit(sink, Some((&reason, elapsed_ms)))
+                    .await
+            }
+            StreamNotice::Cancel { reason, stream_id } => {
+                self.listening = None;
+                let (_old_generation, new_generation) = self.bump_generation();
+                self.status = Status::Idle;
+                self.record(
+                    "web.stream.cancel",
+                    json!({
+                        "turn_id": turn_id,
+                        "generation": generation,
+                        "reason": reason,
+                        "stream_id": stream_id,
+                    }),
+                );
+                send_error(
+                    sink,
+                    "stream_cancelled",
+                    &format!("streaming recognition cancelled: {reason}"),
+                    Some(turn_id),
+                    Some(generation),
+                    false,
+                )
+                .await?;
+                send_state(sink, "idle", new_generation, None).await
+            }
+            StreamNotice::Error {
+                message,
+                stream_id,
+                transcript_events,
+                activity_events,
+                observation_events,
+            } => {
+                // Streaming is a control/sensor path: on failure keep the
+                // buffered listening window and allow Tap Done -> final ASR.
+                self.record(
+                    "web.stream.error",
+                    json!({
+                        "turn_id": turn_id,
+                        "generation": generation,
+                        "message": message,
+                        "stream_id": stream_id,
+                        "transcript_events": transcript_events,
+                        "activity_events": activity_events,
+                        "observation_events": observation_events,
+                    }),
+                );
+                tracing::warn!(%message, turn_id, "streaming recognition failed; fallback to final ASR on Tap Done");
+                Ok(())
+            }
+        }
     }
 
     async fn handle_turn_event<S>(

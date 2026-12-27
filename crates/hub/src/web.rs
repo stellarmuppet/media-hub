@@ -62,9 +62,17 @@ pub fn runtime_for(
     });
     let events: Arc<dyn EventSink> = service.clone();
     let attachments = Arc::new(AttachmentStore::new(paths.state_dir.join("attachments")));
-    Arc::new(
-        WebRuntime::new(web_config.clone(), factory, Some(events))
-            .with_attachment_store(attachments)
-            .with_companion_name("Companion"),
-    )
+    let mut runtime = WebRuntime::new(web_config.clone(), factory, Some(events))
+        .with_attachment_store(attachments)
+        .with_companion_name("Companion");
+    match crate::models::stream_asr_config(config) {
+        Ok(Some(stream_asr)) => {
+            runtime = runtime.with_stream_asr(stream_asr);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(%err, "ignoring invalid asr_stream role configuration");
+        }
+    }
+    Arc::new(runtime)
 }

@@ -11,6 +11,7 @@ pub mod loom;
 pub mod opencode;
 pub mod roles;
 pub mod speech;
+pub mod stream;
 
 pub use loom::{
     ChatMessage, ChatRequest, ChatResult, LoomClient, LoomError, LoomHealth, LoomModelInfo,
@@ -19,6 +20,13 @@ pub use loom::{
 pub use opencode::{OpenCodeChat, OpenCodeConfig, OpenCodeError, OpenCodeReply};
 pub use roles::{ResolvedRole, RoleBinding, RoleError, RoleRegistry};
 pub use speech::{gate_reply, sanitize_speakable, split_phrases, GateDecision};
+pub use stream::{
+    encode_stream_audio_frame, normalize_stream_url, Pcm16Resampler, PolicyDecision,
+    StreamActivityEvent, StreamClientConfig, StreamCompleted, StreamConnection, StreamError,
+    StreamErrorEvent, StreamGeometry, StreamLimits, StreamObservationEvent,
+    StreamObservationWindow, StreamOpened, StreamPolicy, StreamPolicyConfig, StreamServerMessage,
+    StreamTranscriptEvent, STREAM_PROTOCOL,
+};
 
 /// Common marker boundary for model-facing clients.
 pub trait ModelClient: Send + Sync {
@@ -33,6 +41,7 @@ pub const ROLES: &[&str] = &[
     "asr",
     "tts",
     "transcribe",
+    "asr_stream",
     "turn",
     "activity",
     "wakeword",

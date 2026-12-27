@@ -257,9 +257,17 @@ Locked / decided for v0:
   ~1.29–1.35 s, first transcript ~0.09–0.17 s; concurrent/partial/silence and
   fixture coexistence validated; `scripts/moonshine_smoke.py` client; host
   bridge links upstream `@hrx` implementation targets with temporary
-  `--nocheck_visibility`, documented for `.4` consult). Next **`.3` media-hub
-  streaming role + Tap-to-Start policy spike** (ready). **Half-streaming
-  required** for Granite 470M and Qwen3-ASR-1.7B (feed packets to
+  `--nocheck_visibility`, documented for `.4` consult). **`.3` closed
+  2026-12-27**: media-hub `[models.roles.asr_stream]` `loom.stream.v1` WS
+  client + resampler + deterministic `StreamPolicy` (threshold/action
+  delay/fallback timeout/hard cap), web Tap-to-Start worker (existing toggle
+  PTT; no partial captions/UI options) committing via final Granite, stream
+  error fallback, doctor/status stream role health, tests + GPU 0 live smoke
+  (Moonshine tap-done exact Granite transcript ~2.43 s; fixture auto
+  `fallback_timeout` commit at ~0.73 s with 19 activity/19 observation/28
+  transcript events, final Granite transcript ~0.75 s). Next ready:
+  `.5`/`.6` half-streaming models (in progress), then `.4` upstream alignment
+  consult and `.7` EOU/activity fan-out. **Half-streaming required** for Granite 470M and Qwen3-ASR-1.7B (feed packets to
   encode/cache, fast final at commit); if latency hides well, Qwen3-ASR
   becomes default ASR with Granite fast fallback, optimizing
   time-to-first-token/audio. Align with upstream `#2056` `/v1/realtime` and
@@ -392,12 +400,14 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
      GPU 0, transcript-only wire profile + `scripts/moonshine_smoke.py`;
      evidence in `sources/loom-serve-voice/docs/spike.md`; `./scripts/ci.sh`
      5 tests pass).
-   - **Next: `.3`** media-hub streaming recognition role + explicit
-     Tap-to-Start deterministic policy spike against `loom-serve-voice`
-     (Granite still final transcript for the spike; minimal UI; no chatty
-     options/beta). Moonshine currently exposes transcript only; use
-     fixture/scripted fake server or fake observations in policy tests until
-     model fan-out.
+   - **`.3` closed 2026-12-27**: media-hub streaming recognition role
+     (`asr_stream` WS role, client/resampler/policy in
+     `crates/models/src/stream.rs`, web Tap-to-Start worker in
+     `crates/web/src/streaming.rs`, doctor/status health) + Tap-to-Start
+     deterministic policy with final Granite commit, no partial captions/UI
+     bloat, tests + GPU 0 live smoke (Moonshine tap_done and fixture
+     fallback_timeout auto-commit). Findings/design questions recorded in
+     `streaming-audio.md` for `.4`.
    - **`.5`** Granite 470M and **`.6`** Qwen3-ASR-1.7B half-streaming modes
      (continuing audio encode/cache, fast final at commit) can proceed in
      their model repos now that `.1` wire contract is concrete; evaluate

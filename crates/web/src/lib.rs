@@ -11,10 +11,12 @@ pub mod assets;
 pub mod attachments;
 mod http;
 mod session;
+mod streaming;
 
 pub use attachments::{
     AttachmentInfo, AttachmentStore, AttachmentStoreError, NewAttachment, ResolvedAttachment,
 };
+pub use streaming::StreamingAsrConfig;
 
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -141,6 +143,7 @@ pub struct WebRuntime {
     pub pipeline_factory: Arc<dyn PipelineFactory>,
     pub events: Option<Arc<dyn EventSink>>,
     pub attachments: Option<Arc<AttachmentStore>>,
+    pub stream_asr: Option<Arc<StreamingAsrConfig>>,
     pub companion_name: String,
 }
 
@@ -155,6 +158,7 @@ impl WebRuntime {
             pipeline_factory,
             events,
             attachments: None,
+            stream_asr: None,
             companion_name: "Companion".to_owned(),
         }
     }
@@ -166,6 +170,13 @@ impl WebRuntime {
 
     pub fn with_companion_name(mut self, name: impl Into<String>) -> Self {
         self.companion_name = name.into();
+        self
+    }
+
+    /// Enable optional streaming recognition (Tap-to-Start role) on the web
+    /// surface. When unset, the existing buffered PTT path is unchanged.
+    pub fn with_stream_asr(mut self, config: StreamingAsrConfig) -> Self {
+        self.stream_asr = Some(Arc::new(config));
         self
     }
 }

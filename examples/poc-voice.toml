@@ -29,6 +29,20 @@ options = { adapter = "opencode", model = "openrouter/~deepseek/deepseek-v4-flas
 deployment = "ibm-granite/granite-speech-5.0-470m-turboctc"
 options = { language = "English" }
 
+# Optional streaming Tap-to-Start recognition role (sw-aw7.3). When present,
+# the web PTT button opens a bounded streaming listening window to loom-serve-voice
+# while Granite above remains the full-context transcript of record. Start the
+# reference streaming server on GPU 0 with Moonshine, e.g.:
+#   sources/loom-serve-voice/bazel-bin/src/loom-serve-voice \
+#     --host=127.0.0.1 --port=8088 --device=amdgpu://0 --workers=8 \
+#     --pool-backing=elastic \
+#     --moonshine-model=/home/stella/media-hub-ws/cache/loom/moonshine-streaming-tiny
+# Uncomment to enable:
+# [models.roles.asr_stream]
+# deployment = "moonshine"
+# endpoint = "ws://127.0.0.1:8088/v1/stream"
+# options = { action_delay_ms = 200, fallback_timeout_ms = 3000, hard_max_ms = 30000 }
+
 [models.roles.tts]
 deployment = "Qwen/Qwen3-TTS-12Hz-1.7B"
 preset = "custom"

@@ -401,6 +401,9 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             errors.push(format!("models.roles.{role}.deployment must not be empty"));
         }
     }
+    if let Err(err) = crate::models::stream_asr_config(config) {
+        errors.push(err);
+    }
     errors.extend(config.web.validation_errors());
     if errors.is_empty() {
         Ok(())
@@ -593,6 +596,52 @@ max_attachment_bytes = 1048576
             load_config(&path, true),
             Err(ConfigError::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn asr_stream_role_requires_ws_endpoint_and_valid_policy() {
+        let mut config = Config::default();
+        config.models.roles.insert(
+            "asr_stream".into(),
+            ModelRoleConfig {
+                deployment: "moonshine".into(),
+                endpoint: Some("http://127.0.0.1:8088".into()),
+                ..ModelRoleConfig::default()
+            },
+        );
+        let err = validate(&config).unwrap_err().to_string();
+        assert!(
+            err.contains("asr_stream.endpoint must be a ws:// URL"),
+            "{err}"
+        );
+
+        config.models.roles.get_mut("asr_stream").unwrap().endpoint =
+            Some("ws://127.0.0.1:8088/v1/stream".into());
+        config
+            .models
+            .roles
+            .get_mut("asr_stream")
+            .unwrap()
+            .options
+            .insert("turn_complete_threshold".into(), toml::Value::Float(0.75));
+        config
+            .models
+            .roles
+            .get_mut("asr_stream")
+            .unwrap()
+            .options
+            .insert("action_delay_ms".into(), toml::Value::Integer(150));
+        validate(&config).unwrap();
+
+        config
+            .models
+            .roles
+            .get_mut("asr_stream")
+            .unwrap()
+            .options
+            .insert("hard_max_ms".into(), toml::Value::Integer(0));
+        let err = validate(&config).unwrap_err().to_string();
+        assert!(err.contains("hard_max_ms"), "{err}");
     }
 
     #[test]
