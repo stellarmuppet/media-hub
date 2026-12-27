@@ -556,3 +556,42 @@ needed (not needed for this spike).
   serves Granite + Qwen3-TTS with `--device=amdgpu://0`. Media timing on the
   display card has desktop noise. All M1/M2 measurements above were recorded
   on GPU 1 before this split (same W7900 model card).
+
+---
+
+# Shared voice pipeline (`sw-0jb.1`, 2026-12-27)
+
+Extracted the POC voice loop from `crates/cli/src/talk.rs` into the new
+workspace crate `crates/voice` (`media-hub-voice`) so `media-hub talk` and the
+web surface server run the same implementation:
+
+- `VoicePipeline::from_registry(registry, SpeechSettings, VoiceOptions,
+  state_dir)` builds the standard backends from the model role registry:
+  `LoomAsr` (`/v1/audio/transcriptions`), `LoomTts` (streaming
+  `/v1/audio/speech` with cancellation), and `OpenCodeChat` (persona
+  workspace + default `AGENTS.md`, model/agent/session options). Missing roles
+  and filesystem failures return typed `PipelineError::Config` messages.
+- `VoicePipeline::new(asr, chat, tts, settings)` accepts injected
+  `AsrEngine`/`ChatEngine`/`TtsEngine` traits for offline tests.
+- Per-conversation state: the persistent OpenCode session id, in-memory
+  history (`ConversationEntry` with `MessageRole`, transcript source, text,
+  `TurnTimings`, and multimodal `AttachmentRef` placeholder), and
+  `reset()` (new chat session + cleared history).
+- Turn API: `transcribe_wav`, `chat`, `prepare_reply` (bounded-reply gate +
+  phrase chunker, returning `PreparedReply { phrases, gate, held, offer,
+  reason }`), `stream_tts` (shared `CancelToken`; cancels by stopping the
+  Loom response read), plus event-callback `run_turn_wav` / `run_turn_text`
+  emitting `Transcript`, `TranscriptEmpty`, `Reply`, `AudioChunk`, `TtsDone`,
+  `Error`, `Cancelled` and returning a `TurnSummary` with stage timings
+  (`asr_ms`, `chat_ms`, `tts_ttfa_ms`, `tts_total_ms`, `cost_usd`, token
+  counts, gate/phrases/session id).
+- `LoomClient::speak_stream_until` was added for prompt cancellation; the
+  existing `speak_stream` wraps it and keeps its signature.
+- `crates/cli/src/talk.rs` now uses the shared pipeline for both the TUI and
+  `--once-file`/`--once-text`; the TUI keeps only local audio-plane PTT/cancel
+  RPCs, chunk append/playback timing, and terminal raw-mode handling. Behavior
+  and metrics JSON fields are unchanged.
+- Tests: `crates/voice/tests/pipeline.rs` covers multi-turn history/session
+  continuity and timings, gate offer holding, pre-cancel and mid-TTS cancel,
+  empty transcript, reset/new session, and role/persona resolution.
+

@@ -1,0 +1,14 @@
+[package]
+name = "media-hub-voice"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+media-hub-models = { path = "../models" }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

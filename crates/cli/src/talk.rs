@@ -1,21 +1,23 @@
 //! Voice POC spike: `media-hub talk` interactive push-to-talk TUI.
 //!
-//! Pipeline: PTT capture (hub audio plane via RPC) -> Granite ASR upload ->
-//! OpenCode/OpenRouter chat session -> phrase chunker -> Qwen3-TTS streaming
-//! PCM -> hub audio plane `append` to `tts.response` (gapless). The same
-//! pipeline is available non-interactively with `--once-file` / `--once-text`.
+//! Pipeline: PTT capture (hub audio plane via RPC) -> shared voice pipeline
+//! (`media-hub-voice`: Granite ASR upload -> OpenCode/OpenRouter chat session
+//! -> bounded-reply gate + phrase chunker -> Qwen3-TTS streaming PCM) -> hub
+//! audio plane `append_pcm` to `tts.response` (gapless). The same shared
+//! pipeline is used by the web surface; the TUI/one-shot modes here own only
+//! the local audio-plane RPC and terminal handling.
 
 use clap::Args;
 use media_hub_hub::models::registry_from_config;
 use media_hub_hub::{Config, RuntimePaths};
-use media_hub_models::opencode::{OpenCodeChat, OpenCodeConfig};
-use media_hub_models::speech::{gate_reply, split_phrases, GateDecision};
-use media_hub_models::{LoomClient, SpeechRequest};
 use media_hub_protocol::methods;
 use media_hub_protocol::{
     AppendResult, CancelResult, PttCancelResult, PttStartResult, PttStopResult,
 };
 use media_hub_rpc::client::RpcClient;
+use media_hub_voice::{
+    CancelToken, SpeechSettings, TranscriptSource, TurnEvent, VoiceOptions, VoicePipeline,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -23,32 +25,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-
-pub const DEFAULT_CHAT_MODEL: &str = "openrouter/~deepseek/deepseek-v4-flash-latest";
-
-pub const DEFAULT_PERSONA_AGENTS_MD: &str = r#"# Companion (voice POC)
-
-You are the user's personal voice companion: a sharp, dry, shit-talking friend
-who gives quick, funny, useful answers.
-
-Rules for every reply:
-- Your reply will be spoken aloud by text-to-speech. Use plain spoken English
-  and usually reply in one or two short sentences (under 25 words when a quip
-  works).
-- Never use markdown, bullet lists, code blocks, tables, URLs, emojis, or
-  stage directions like (laughs).
-- Do not call tools or inspect files. Answer directly from the conversation;
-  if you don't know something, say so in one line and maybe make a joke about
-  it.
-- Be playfully rude and sarcastic, but never hateful, slurring, or genuinely
-  cruel. You're a friend teasing them, not an enemy.
-- Keep continuity with the conversation; don't explain that you're an AI.
-"#;
 
 #[derive(Debug, Args)]
 pub struct TalkArgs {
@@ -100,28 +80,6 @@ pub struct TalkArgs {
     pub mute: bool,
 }
 
-struct TalkSetup {
-    asr_client: LoomClient,
-    asr_deployment: String,
-    asr_language: Option<String>,
-    tts_client: LoomClient,
-    tts_model: String,
-    voice: Option<String>,
-    instructions: Option<String>,
-    seed: Option<u64>,
-    opencode: Arc<OpenCodeChat>,
-    chat_model_label: String,
-    workspace: PathBuf,
-    max_auto_chars: usize,
-    max_estimate_ms: u64,
-    chars_per_second: f64,
-    max_phrase_chars: usize,
-    gate_enabled: bool,
-    mute: bool,
-    temp_dir: PathBuf,
-    input_wav: PathBuf,
-}
-
 #[derive(Debug, Default, Clone, Serialize)]
 struct TurnMetrics {
     turn: u64,
@@ -150,42 +108,6 @@ enum KeyEvent {
     Quit,
 }
 
-enum TurnEvent {
-    AsrDone {
-        turn: u64,
-        text: String,
-        elapsed_ms: f64,
-    },
-    AsrEmpty {
-        turn: u64,
-    },
-    Reply {
-        turn: u64,
-        text: String,
-        elapsed_ms: f64,
-        cost_usd: Option<f64>,
-        input_tokens: Option<u64>,
-        output_tokens: Option<u64>,
-        session_id: Option<String>,
-    },
-    AudioChunk {
-        turn: u64,
-        file: PathBuf,
-        first_chunk_ms: Option<f64>,
-    },
-    TtsDone {
-        turn: u64,
-        total_ms: f64,
-        first_chunk_ms: Option<f64>,
-        phrases: usize,
-    },
-    Error {
-        turn: u64,
-        stage: &'static str,
-        message: String,
-    },
-}
-
 enum TuiState {
     Idle,
     Listening {
@@ -197,12 +119,12 @@ enum TuiState {
         turn: u64,
         stage: &'static str,
         turn_requested: Instant,
-        cancel: Arc<AtomicBool>,
+        cancel: CancelToken,
     },
     Speaking {
         turn: u64,
         turn_requested: Instant,
-        cancel: Arc<AtomicBool>,
+        cancel: CancelToken,
     },
 }
 
@@ -229,113 +151,37 @@ pub async fn talk_command(
         .map_err(|err| format!("talk task failed: {err}"))?
 }
 
-fn build_setup(
+fn build_pipeline(
     args: &TalkArgs,
     config: &Config,
     paths: &RuntimePaths,
-) -> Result<TalkSetup, String> {
+) -> Result<Arc<VoicePipeline>, String> {
     let registry = registry_from_config(config);
-    let asr_binding = registry
-        .binding(&args.asr_role)
-        .ok_or_else(|| {
-            format!(
-                "no model role '{}' configured; add [models.roles.{}] (Granite endpoint) to config.toml",
-                args.asr_role, args.asr_role
-            )
-        })?
-        .clone();
-    let asr_client = registry
-        .client_for(&args.asr_role)
-        .map_err(|err| format!("ASR role '{}': {err}", args.asr_role))?;
-    let tts_binding = registry
-        .binding(&args.tts_role)
-        .ok_or_else(|| {
-            format!(
-                "no model role '{}' configured; add [models.roles.{}] (Qwen3-TTS endpoint) to config.toml",
-                args.tts_role, args.tts_role
-            )
-        })?
-        .clone();
-    let tts_client = registry
-        .client_for(&args.tts_role)
-        .map_err(|err| format!("TTS role '{}': {err}", args.tts_role))?;
-
-    let chat_binding = registry.binding("chat");
-    let chat_option = |key: &str| -> Option<String> {
-        chat_binding
-            .and_then(|binding| binding.option_str(key))
-            .map(str::to_owned)
-    };
-    let chat_model = args
-        .chat_model
-        .clone()
-        .or_else(|| chat_option("model"))
-        .unwrap_or_else(|| DEFAULT_CHAT_MODEL.to_owned());
-    let workspace = args
-        .chat_workspace
-        .clone()
-        .or_else(|| chat_option("workspace").map(PathBuf::from))
-        .unwrap_or_else(|| paths.state_dir.join("companion"));
-    fs::create_dir_all(&workspace)
-        .map_err(|err| format!("create chat workspace {}: {err}", workspace.display()))?;
-    let agents_path = workspace.join("AGENTS.md");
-    if let Some(persona) = &args.persona {
-        let text = fs::read_to_string(persona)
-            .map_err(|err| format!("read persona {}: {err}", persona.display()))?;
-        fs::write(&agents_path, text)
-            .map_err(|err| format!("write {}: {err}", agents_path.display()))?;
-    } else if !agents_path.exists() {
-        fs::write(&agents_path, DEFAULT_PERSONA_AGENTS_MD)
-            .map_err(|err| format!("write {}: {err}", agents_path.display()))?;
-    }
-    let mut opencode_config = OpenCodeConfig::new(workspace.clone());
-    opencode_config.binary = chat_option("binary").unwrap_or_else(|| "opencode".to_owned());
-    opencode_config.model = Some(chat_model.clone());
-    opencode_config.agent = args.chat_agent.clone().or_else(|| chat_option("agent"));
-    opencode_config.session = args.chat_session.clone().or_else(|| chat_option("session"));
-    opencode_config.timeout = Duration::from_secs(120);
-
-    let temp_dir = paths.state_dir.join("talk");
-    fs::create_dir_all(&temp_dir)
-        .map_err(|err| format!("create temp dir {}: {err}", temp_dir.display()))?;
-
-    let asr_deployment = asr_binding.deployment.clone();
-    let asr_language = args
-        .language
-        .clone()
-        .or_else(|| asr_binding.option_str("language").map(str::to_owned));
-    let tts_model = tts_binding.deployment.clone();
-    let voice = args
-        .voice
-        .clone()
-        .or_else(|| tts_binding.option_str("voice").map(str::to_owned));
-    let instructions = args
-        .instructions
-        .clone()
-        .or_else(|| tts_binding.option_str("instructions").map(str::to_owned));
-    let seed = args.seed.or_else(|| tts_binding.option_u64("seed"));
-
-    Ok(TalkSetup {
-        asr_client,
-        asr_deployment,
-        asr_language,
-        tts_client,
-        tts_model,
-        voice,
-        instructions,
-        seed,
-        opencode: Arc::new(OpenCodeChat::new(opencode_config)),
-        chat_model_label: chat_model,
-        workspace,
-        max_auto_chars: config.speech.max_auto_speak_chars,
-        max_estimate_ms: config.speech.max_auto_speak_estimate_ms,
+    let speech = SpeechSettings {
         chars_per_second: config.speech.chars_per_second,
+        max_auto_speak_chars: config.speech.max_auto_speak_chars,
+        max_auto_speak_estimate_ms: config.speech.max_auto_speak_estimate_ms,
         max_phrase_chars: config.speech.max_phrase_chars,
         gate_enabled: !args.no_gate,
         mute: args.mute,
-        input_wav: temp_dir.join("input.wav"),
-        temp_dir,
-    })
+    };
+    let options = VoiceOptions {
+        asr_role: args.asr_role.clone(),
+        tts_role: args.tts_role.clone(),
+        language: args.language.clone(),
+        voice: args.voice.clone(),
+        instructions: args.instructions.clone(),
+        seed: args.seed,
+        chat_model: args.chat_model.clone(),
+        chat_workspace: args.chat_workspace.clone(),
+        chat_session: args.chat_session.clone(),
+        chat_agent: args.chat_agent.clone(),
+        chat_binary: None,
+        persona_source: args.persona.clone(),
+    };
+    let pipeline = VoicePipeline::from_registry(&registry, speech, options, &paths.state_dir)
+        .map_err(|err| err.to_string())?;
+    Ok(Arc::new(pipeline))
 }
 
 fn run_talk_blocking(
@@ -344,42 +190,41 @@ fn run_talk_blocking(
     paths: RuntimePaths,
     json: bool,
 ) -> Result<(), String> {
-    let setup = Arc::new(build_setup(&args, &config, &paths)?);
+    let pipeline = build_pipeline(&args, &config, &paths)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|err| format!("create runtime: {err}"))?;
     rt.block_on(rpc_connect(&paths))?;
     if let Some(file) = &args.once_file {
-        return run_once(&rt, &setup, &paths, Some(file), None, json);
+        return run_once(&rt, &pipeline, &paths, Some(file), None, json);
     }
     if let Some(text) = &args.once_text {
-        return run_once(&rt, &setup, &paths, None, Some(text), json);
+        return run_once(&rt, &pipeline, &paths, None, Some(text), json);
     }
-    run_tui(&rt, setup, &paths)
+    run_tui(&rt, pipeline, &paths)
 }
 
-fn print_setup(setup: &TalkSetup, paths: &RuntimePaths) {
+fn print_setup(pipeline: &VoicePipeline, paths: &RuntimePaths) {
+    let info = pipeline.info();
     println!("media-hub talk — POC companion voice loop");
     println!(
         "  ASR:  {} @ {}  (role asr, lang={})",
-        setup.asr_deployment,
-        setup.asr_client.endpoint(),
-        setup.asr_language.as_deref().unwrap_or("auto")
+        info.asr_deployment,
+        info.asr_endpoint,
+        info.asr_language.as_deref().unwrap_or("auto")
     );
     println!(
         "  Chat: {}  (OpenCode workspace {})",
-        setup.chat_model_label,
-        setup.workspace.display()
+        info.chat_model, info.chat_workspace
     );
     println!(
         "  TTS:  {} @ {}  (voice={}, instruct={}, seed={})",
-        setup.tts_model,
-        setup.tts_client.endpoint(),
-        setup.voice.as_deref().unwrap_or("(default)"),
-        setup.instructions.as_deref().unwrap_or("(none)"),
-        setup
-            .seed
+        info.tts_model,
+        info.tts_endpoint,
+        info.voice.as_deref().unwrap_or("(default)"),
+        info.instructions.as_deref().unwrap_or("(none)"),
+        info.seed
             .map(|s| s.to_string())
             .unwrap_or_else(|| "(default)".to_owned())
     );
@@ -481,171 +326,34 @@ async fn rpc_cancel(paths: &RuntimePaths, stream: &str) -> Result<CancelResult, 
     .await
 }
 
-fn spawn_asr_worker(setup: Arc<TalkSetup>, turn: u64, wav: PathBuf, tx: Sender<TurnEvent>) {
+fn spawn_turn_worker(
+    pipeline: Arc<VoicePipeline>,
+    turn: u64,
+    wav: PathBuf,
+    tx: Sender<TurnEvent>,
+    cancel: CancelToken,
+) {
     thread::spawn(move || {
-        match setup.asr_client.transcribe_file(
-            &wav,
-            &setup.asr_deployment,
-            setup.asr_language.as_deref(),
-            None,
-        ) {
-            Ok(transcription) => {
-                let text = transcription.text.trim().to_owned();
-                if text.is_empty() {
-                    let _ = tx.send(TurnEvent::AsrEmpty { turn });
-                } else {
-                    let _ = tx.send(TurnEvent::AsrDone {
-                        turn,
-                        text,
-                        elapsed_ms: transcription.elapsed_ms,
-                    });
-                }
-            }
+        let bytes = match fs::read(&wav) {
+            Ok(bytes) => bytes,
             Err(err) => {
                 let _ = tx.send(TurnEvent::Error {
                     turn,
-                    stage: "asr",
-                    message: err.to_string(),
+                    stage: "ptt",
+                    message: format!("read recording {}: {err}", wav.display()),
                 });
-            }
-        }
-    });
-}
-
-fn spawn_chat_worker(setup: Arc<TalkSetup>, turn: u64, prompt: String, tx: Sender<TurnEvent>) {
-    thread::spawn(move || match setup.opencode.chat(&prompt) {
-        Ok(reply) if !reply.text.trim().is_empty() => {
-            let _ = tx.send(TurnEvent::Reply {
-                turn,
-                text: reply.text,
-                elapsed_ms: reply.elapsed_ms,
-                cost_usd: reply.cost_usd,
-                input_tokens: reply.input_tokens,
-                output_tokens: reply.output_tokens,
-                session_id: reply.session_id,
-            });
-        }
-        Ok(_) => {
-            let _ = tx.send(TurnEvent::Error {
-                turn,
-                stage: "chat",
-                message: "companion returned an empty reply".to_owned(),
-            });
-        }
-        Err(err) => {
-            let _ = tx.send(TurnEvent::Error {
-                turn,
-                stage: "chat",
-                message: err.to_string(),
-            });
-        }
-    });
-}
-
-fn spawn_tts_worker(
-    setup: Arc<TalkSetup>,
-    turn: u64,
-    phrases: Vec<String>,
-    tx: Sender<TurnEvent>,
-    cancel: Arc<AtomicBool>,
-) {
-    thread::spawn(move || {
-        let turn_dir = setup.temp_dir.join(format!("turn-{turn}"));
-        let _ = fs::create_dir_all(&turn_dir);
-        let started = Instant::now();
-        let mut first_chunk_ms: Option<f64> = None;
-        let mut chunk_index = 0usize;
-        let phrase_count = phrases.len();
-        for phrase in &phrases {
-            if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let request = SpeechRequest {
-                model: setup.tts_model.clone(),
-                input: phrase.clone(),
-                voice: setup.voice.clone(),
-                instructions: setup.instructions.clone(),
-                seed: setup.seed,
-                speed: None,
-            };
-            let mut on_chunk = |chunk: &[u8]| {
-                if cancel.load(Ordering::Relaxed) {
-                    return;
-                }
-                if first_chunk_ms.is_none() {
-                    first_chunk_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-                }
-                let file = turn_dir.join(format!("chunk-{chunk_index:03}.pcm"));
-                chunk_index += 1;
-                if fs::write(&file, chunk).is_ok() {
-                    let notify = if chunk_index == 1 {
-                        first_chunk_ms
-                    } else {
-                        None
-                    };
-                    let _ = tx.send(TurnEvent::AudioChunk {
-                        turn,
-                        file,
-                        first_chunk_ms: notify,
-                    });
-                }
-            };
-            match setup.tts_client.speak_stream(&request, &mut on_chunk) {
-                Ok(_) => {}
-                Err(err) => {
-                    let _ = tx.send(TurnEvent::Error {
-                        turn,
-                        stage: "tts",
-                        message: err.to_string(),
-                    });
-                    return;
-                }
-            }
-        }
-        if !cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(TurnEvent::TtsDone {
-                turn,
-                total_ms: started.elapsed().as_secs_f64() * 1000.0,
-                first_chunk_ms,
-                phrases: phrase_count,
-            });
-        }
+        };
+        let filename = wav
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("input.wav")
+            .to_owned();
+        let _ = pipeline.run_turn_wav(turn, &bytes, &filename, &cancel, &mut |event| {
+            let _ = tx.send(event);
+        });
     });
-}
-
-fn phrases_for_reply(
-    setup: &TalkSetup,
-    text: &str,
-) -> (Vec<String>, Option<String>, Option<String>) {
-    if !setup.gate_enabled {
-        return (
-            split_phrases(text, setup.max_phrase_chars),
-            Some("speak (gate off)".to_owned()),
-            None,
-        );
-    }
-    match gate_reply(
-        text,
-        setup.max_auto_chars,
-        setup.max_estimate_ms,
-        setup.chars_per_second,
-    ) {
-        GateDecision::Speak { text } => (
-            split_phrases(&text, setup.max_phrase_chars),
-            Some("speak".to_owned()),
-            None,
-        ),
-        GateDecision::Offer {
-            offer,
-            full_text,
-            reason,
-            ..
-        } => (
-            split_phrases(&offer, setup.max_phrase_chars),
-            Some(format!("offer ({reason})")),
-            Some(full_text),
-        ),
-    }
 }
 
 fn start_listening(
@@ -664,10 +372,14 @@ fn start_listening(
 
 fn run_tui(
     rt: &tokio::runtime::Runtime,
-    setup: Arc<TalkSetup>,
+    pipeline: Arc<VoicePipeline>,
     paths: &RuntimePaths,
 ) -> Result<(), String> {
-    print_setup(&setup, paths);
+    let temp_dir = paths.state_dir.join("talk");
+    fs::create_dir_all(&temp_dir)
+        .map_err(|err| format!("create temp dir {}: {err}", temp_dir.display()))?;
+    let input_wav = temp_dir.join("input.wav");
+    print_setup(&pipeline, paths);
     let raw = RawMode::enter()?;
     let key_rx = spawn_key_reader()?;
     let (event_tx, event_rx) = mpsc::channel::<TurnEvent>();
@@ -696,13 +408,13 @@ fn run_tui(
                         state = TuiState::Idle;
                     }
                     TuiState::Speaking { cancel, .. } => {
-                        cancel.store(true, Ordering::Relaxed);
+                        cancel.cancel();
                         let _ = rt.block_on(rpc_cancel(paths, "tts.response"));
                         println!("[idle] (cancelled)");
                         state = TuiState::Idle;
                     }
                     TuiState::Thinking { cancel, .. } => {
-                        cancel.store(true, Ordering::Relaxed);
+                        cancel.cancel();
                         println!("[idle] (cancelled)");
                         state = TuiState::Idle;
                     }
@@ -731,7 +443,7 @@ fn run_tui(
                         let turn = *turn;
                         let id = *ptt_id;
                         let record_ms = started.elapsed().as_secs_f64() * 1000.0;
-                        match rt.block_on(rpc_ptt_stop(paths, id, &setup.input_wav)) {
+                        match rt.block_on(rpc_ptt_stop(paths, id, &input_wav)) {
                             Ok(result) => {
                                 metrics.record_ms = record_ms;
                                 if result.frames < 96 {
@@ -752,12 +464,13 @@ fn run_tui(
                                         result.seconds, result.peak_db
                                     );
                                     let turn_requested = Instant::now();
-                                    let cancel = Arc::new(AtomicBool::new(false));
-                                    spawn_asr_worker(
-                                        setup.clone(),
+                                    let cancel = CancelToken::new();
+                                    spawn_turn_worker(
+                                        pipeline.clone(),
                                         turn,
-                                        setup.input_wav.clone(),
+                                        input_wav.clone(),
                                         event_tx.clone(),
+                                        cancel.clone(),
                                     );
                                     state = TuiState::Thinking {
                                         turn,
@@ -778,7 +491,7 @@ fn run_tui(
                     }
                     TuiState::Speaking { cancel, .. } => {
                         // PTT while speaking cancels TTS and starts listening.
-                        cancel.store(true, Ordering::Relaxed);
+                        cancel.cancel();
                         let _ = rt.block_on(rpc_cancel(paths, "tts.response"));
                         println!("[idle] interrupted — listening for new turn");
                         let turn = next_turn;
@@ -812,22 +525,27 @@ fn run_tui(
         while let Ok(event) = event_rx.try_recv() {
             let current_turn = state.turn();
             match event {
-                TurnEvent::AsrDone {
+                TurnEvent::Transcript {
                     turn,
+                    source,
                     text,
                     elapsed_ms,
                 } if current_turn == Some(turn) => {
-                    println!("you: {text}  [asr {elapsed_ms:.0} ms]");
-                    metrics.transcript = Some(text.clone());
-                    metrics.asr_ms = elapsed_ms;
-                    let cancel = if let TuiState::Thinking { cancel, .. } = &state {
-                        cancel.clone()
-                    } else {
-                        Arc::new(AtomicBool::new(false))
-                    };
-                    if let TuiState::Thinking { turn_requested, .. } = &state {
+                    if let TuiState::Thinking {
+                        cancel,
+                        turn_requested,
+                        ..
+                    } = &state
+                    {
+                        let cancel = cancel.clone();
                         let turn_requested = *turn_requested;
-                        spawn_chat_worker(setup.clone(), turn, text, event_tx.clone());
+                        if source == TranscriptSource::Asr {
+                            println!("you: {text}  [asr {elapsed_ms:.0} ms]");
+                        } else {
+                            println!("you: {text}");
+                        }
+                        metrics.transcript = Some(text);
+                        metrics.asr_ms = elapsed_ms;
                         state = TuiState::Thinking {
                             turn,
                             stage: "chat",
@@ -836,7 +554,7 @@ fn run_tui(
                         };
                     }
                 }
-                TurnEvent::AsrEmpty { turn } if current_turn == Some(turn) => {
+                TurnEvent::TranscriptEmpty { turn } if current_turn == Some(turn) => {
                     println!("[idle] (no speech heard)");
                     state = TuiState::Idle;
                 }
@@ -848,60 +566,60 @@ fn run_tui(
                     input_tokens,
                     output_tokens,
                     session_id,
+                    plan,
                 } if current_turn == Some(turn) => {
                     println!("companion: {text}");
-                    metrics.reply = Some(text.clone());
+                    metrics.reply = Some(text);
                     metrics.chat_ms = elapsed_ms;
                     metrics.cost_usd = cost_usd;
                     metrics.input_tokens = input_tokens;
                     metrics.output_tokens = output_tokens;
-                    metrics.session_id = session_id.clone();
-                    let turn_requested = if let TuiState::Thinking { turn_requested, .. } = &state {
-                        Some(*turn_requested)
-                    } else {
-                        None
-                    };
-                    let (phrases, gate, held) = phrases_for_reply(&setup, &text);
-                    metrics.gate = gate;
-                    if let Some(held) = held {
+                    metrics.session_id = session_id;
+                    metrics.gate = Some(plan.gate);
+                    metrics.phrases = plan.phrases.len();
+                    if let Some(held) = &plan.held {
                         println!("  [held reply — not auto-spoken]\n{held}");
                     }
-                    metrics.phrases = phrases.len();
-                    if setup.mute || phrases.is_empty() {
+                    let (turn_requested, cancel) = match &state {
+                        TuiState::Thinking {
+                            turn_requested,
+                            cancel,
+                            ..
+                        } => (*turn_requested, cancel.clone()),
+                        _ => (Instant::now(), CancelToken::new()),
+                    };
+                    if pipeline.settings().mute || plan.phrases.is_empty() {
                         println!("  [mute] no audio played");
                         state = TuiState::Idle;
                         print_metrics(&metrics);
                     } else {
-                        println!("[speaking] ▸ {} phrase(s)", phrases.len());
+                        println!("[speaking] ▸ {} phrase(s)", plan.phrases.len());
                         playback_started = None;
                         appended_ms = 0;
                         tts_done = false;
-                        let cancel = Arc::new(AtomicBool::new(false));
-                        spawn_tts_worker(
-                            setup.clone(),
-                            turn,
-                            phrases,
-                            event_tx.clone(),
-                            cancel.clone(),
-                        );
                         state = TuiState::Speaking {
                             turn,
-                            turn_requested: turn_requested.unwrap_or_else(Instant::now),
+                            turn_requested,
                             cancel,
                         };
                     }
                 }
                 TurnEvent::AudioChunk {
                     turn,
-                    file,
+                    pcm,
                     first_chunk_ms,
                 } if current_turn == Some(turn) => {
-                    if setup.mute {
+                    if pipeline.settings().mute {
                         continue;
                     }
                     if let TuiState::Speaking { turn_requested, .. } = &state {
                         let turn_requested = *turn_requested;
-                        match rt.block_on(rpc_append_pcm(paths, &file)) {
+                        let chunk_path = temp_dir.join(format!("turn-{turn}-chunk.pcm"));
+                        if let Err(err) = fs::write(&chunk_path, &pcm) {
+                            metrics.error = Some(format!("write chunk failed: {err}"));
+                            continue;
+                        }
+                        match rt.block_on(rpc_append_pcm(paths, &chunk_path)) {
                             Ok(result) => {
                                 if playback_started.is_none() {
                                     playback_started = Some(Instant::now());
@@ -933,7 +651,7 @@ fn run_tui(
                         if first_chunk_ms.is_some() {
                             metrics.tts_ttfa_ms = first_chunk_ms;
                         }
-                        if setup.mute || appended_ms == 0 {
+                        if pipeline.settings().mute || appended_ms == 0 {
                             print_metrics(&metrics);
                             state = TuiState::Idle;
                         }
@@ -950,12 +668,16 @@ fn run_tui(
                     print_metrics(&metrics);
                     state = TuiState::Idle;
                 }
+                TurnEvent::Cancelled { turn } if current_turn == Some(turn) => {
+                    let _ = rt.block_on(rpc_cancel(paths, "tts.response"));
+                    state = TuiState::Idle;
+                }
                 _ => {}
             }
         }
         // Finish the turn once TTS is done and appended audio has played out.
         if let TuiState::Speaking { .. } = &state {
-            if setup.mute {
+            if pipeline.settings().mute {
                 state = TuiState::Idle;
             } else if tts_done {
                 if let Some(started) = playback_started {
@@ -989,35 +711,136 @@ fn run_tui(
 
 fn run_once(
     rt: &tokio::runtime::Runtime,
-    setup: &Arc<TalkSetup>,
+    pipeline: &Arc<VoicePipeline>,
     paths: &RuntimePaths,
     file: Option<&PathBuf>,
     text: Option<&String>,
     json: bool,
 ) -> Result<(), String> {
     let started = Instant::now();
+    let temp_dir = paths.state_dir.join("talk");
+    fs::create_dir_all(&temp_dir)
+        .map_err(|err| format!("create temp dir {}: {err}", temp_dir.display()))?;
+    let chunk_path = temp_dir.join("once-chunk.pcm");
     let mut metrics = TurnMetrics {
         turn: 1,
         ..Default::default()
     };
-    let transcript = if let Some(text) = text {
-        text.clone()
-    } else {
-        let wav = file.ok_or_else(|| "missing --once-file".to_owned())?;
-        let transcription = setup
-            .asr_client
-            .transcribe_file(
-                wav,
-                &setup.asr_deployment,
-                setup.asr_language.as_deref(),
-                None,
-            )
-            .map_err(|err| format!("asr: {err}"))?;
-        metrics.asr_ms = transcription.elapsed_ms;
-        transcription.text.trim().to_owned()
+    let cancel = CancelToken::new();
+    let mut playback_started: Option<Instant> = None;
+    let mut appended_ms: u64 = 0;
+    let mut error: Option<String> = None;
+
+    let mut on_event = |event: TurnEvent| match event {
+        TurnEvent::Transcript {
+            source,
+            text,
+            elapsed_ms,
+            ..
+        } => {
+            metrics.transcript = Some(text.clone());
+            metrics.asr_ms = elapsed_ms;
+            if !json {
+                if source == TranscriptSource::Asr {
+                    println!("you: {text}  [asr {elapsed_ms:.0} ms]");
+                } else {
+                    println!("you: {text}");
+                }
+            }
+        }
+        TurnEvent::TranscriptEmpty { .. } => {}
+        TurnEvent::Reply {
+            text,
+            elapsed_ms,
+            cost_usd,
+            input_tokens,
+            output_tokens,
+            session_id,
+            plan,
+            ..
+        } => {
+            metrics.reply = Some(text.clone());
+            metrics.chat_ms = elapsed_ms;
+            metrics.cost_usd = cost_usd;
+            metrics.input_tokens = input_tokens;
+            metrics.output_tokens = output_tokens;
+            metrics.session_id = session_id;
+            metrics.gate = Some(plan.gate.clone());
+            metrics.phrases = plan.phrases.len();
+            if !json {
+                println!("companion: {text}");
+                if let Some(held) = &plan.held {
+                    println!("  [held reply — not auto-spoken]\n{held}");
+                }
+            }
+        }
+        TurnEvent::AudioChunk {
+            pcm,
+            first_chunk_ms,
+            ..
+        } => {
+            if let Some(ms) = first_chunk_ms {
+                metrics.tts_ttfa_ms = Some(ms);
+            }
+            if let Err(err) = fs::write(&chunk_path, &pcm) {
+                metrics.error = Some(format!("write chunk failed: {err}"));
+                error = Some(format!("write chunk failed: {err}"));
+                return;
+            }
+            match rt.block_on(rpc_append_pcm(paths, &chunk_path)) {
+                Ok(result) => {
+                    if playback_started.is_none() {
+                        playback_started = Some(Instant::now());
+                        metrics.end_to_first_audio_ms =
+                            Some(started.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    appended_ms += result.duration_ms;
+                }
+                Err(err) => {
+                    metrics.error = Some(format!("audio append failed: {err}"));
+                    error = Some(format!("audio append failed: {err}"));
+                }
+            }
+        }
+        TurnEvent::TtsDone {
+            total_ms,
+            first_chunk_ms,
+            phrases,
+            ..
+        } => {
+            metrics.tts_total_ms = Some(total_ms);
+            if first_chunk_ms.is_some() {
+                metrics.tts_ttfa_ms = first_chunk_ms;
+            }
+            metrics.phrases = phrases;
+        }
+        TurnEvent::Error { stage, message, .. } => {
+            metrics.error = Some(format!("{stage}: {message}"));
+            error = Some(format!("{stage}: {message}"));
+        }
+        TurnEvent::Cancelled { .. } => {
+            error = Some("cancelled".to_owned());
+        }
     };
-    metrics.transcript = Some(transcript.clone());
-    if transcript.is_empty() {
+
+    let summary = if let Some(file) = file {
+        let wav = fs::read(file).map_err(|err| format!("read {}: {err}", file.display()))?;
+        let filename = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("input.wav");
+        pipeline.run_turn_wav(1, &wav, filename, &cancel, &mut on_event)
+    } else if let Some(text) = text {
+        pipeline.run_turn_text(1, text, &cancel, &mut on_event)
+    } else {
+        return Err("missing --once-file".to_owned());
+    };
+    if let Some(err) = error {
+        return Err(err);
+    }
+    if summary.reply.is_none() {
+        metrics.transcript = summary.transcript.clone();
+        metrics.asr_ms = summary.timings.asr_ms;
         if json {
             println!(
                 "{}",
@@ -1028,91 +851,6 @@ fn run_once(
         }
         return Ok(());
     }
-    if !json {
-        if text.is_none() {
-            println!("you: {transcript}  [asr {:.0} ms]", metrics.asr_ms);
-        } else {
-            println!("you: {transcript}");
-        }
-    }
-    let reply = setup
-        .opencode
-        .chat(&transcript)
-        .map_err(|err| format!("chat: {err}"))?;
-    metrics.chat_ms = reply.elapsed_ms;
-    metrics.cost_usd = reply.cost_usd;
-    metrics.input_tokens = reply.input_tokens;
-    metrics.output_tokens = reply.output_tokens;
-    metrics.session_id = reply.session_id.clone();
-    metrics.reply = Some(reply.text.clone());
-    if !json {
-        println!("companion: {}", reply.text);
-    }
-    let (phrases, gate, held) = phrases_for_reply(setup, &reply.text);
-    metrics.gate = gate;
-    if let Some(held) = held {
-        if !json {
-            println!("  [held reply — not auto-spoken]\n{held}");
-        }
-    }
-    metrics.phrases = phrases.len();
-    if setup.mute || phrases.is_empty() {
-        metrics.playback_ms = Some(0.0);
-        if json {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&metrics).map_err(|e| e.to_string())?
-            );
-        } else {
-            print_metrics(&metrics);
-        }
-        return Ok(());
-    }
-    let (event_tx, event_rx) = mpsc::channel::<TurnEvent>();
-    let cancel = Arc::new(AtomicBool::new(false));
-    spawn_tts_worker(setup.clone(), 1, phrases, event_tx, cancel.clone());
-    let mut playback_started: Option<Instant> = None;
-    let mut appended_ms: u64 = 0;
-    loop {
-        let event = event_rx
-            .recv_timeout(Duration::from_secs(180))
-            .map_err(|_| "timed out waiting for TTS".to_owned())?;
-        match event {
-            TurnEvent::AudioChunk {
-                file,
-                first_chunk_ms,
-                ..
-            } => {
-                if let Some(ms) = first_chunk_ms {
-                    metrics.tts_ttfa_ms = Some(ms);
-                }
-                let result = rt.block_on(rpc_append_pcm(paths, &file))?;
-                if playback_started.is_none() {
-                    playback_started = Some(Instant::now());
-                    metrics.end_to_first_audio_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
-                }
-                appended_ms += result.duration_ms;
-            }
-            TurnEvent::TtsDone {
-                total_ms,
-                first_chunk_ms,
-                phrases,
-                ..
-            } => {
-                metrics.tts_total_ms = Some(total_ms);
-                if first_chunk_ms.is_some() {
-                    metrics.tts_ttfa_ms = first_chunk_ms;
-                }
-                metrics.phrases = phrases;
-                break;
-            }
-            TurnEvent::Error { stage, message, .. } => {
-                return Err(format!("{stage}: {message}"));
-            }
-            _ => {}
-        }
-    }
-    let _ = cancel;
     if let Some(started) = playback_started {
         let deadline = Duration::from_millis(appended_ms + 60);
         let elapsed = started.elapsed();

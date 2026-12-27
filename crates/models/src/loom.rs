@@ -213,6 +213,19 @@ impl LoomClient {
         request: &SpeechRequest,
         on_chunk: &mut dyn FnMut(&[u8]),
     ) -> Result<SpeechStreamResult, LoomError> {
+        self.speak_stream_until(request, &mut |chunk| {
+            on_chunk(chunk);
+            true
+        })
+    }
+
+    /// Like [`Self::speak_stream`], but stops reading the response when
+    /// `on_chunk` returns `false` (used for generation cancellation).
+    pub fn speak_stream_until(
+        &self,
+        request: &SpeechRequest,
+        on_chunk: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<SpeechStreamResult, LoomError> {
         let payload = request.payload();
         let body = serde_json::to_vec(&payload)?;
         let started = Instant::now();
@@ -259,7 +272,9 @@ impl LoomClient {
                     first_chunk_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                 }
                 chunks += 1;
-                on_chunk(&aligned);
+                if !on_chunk(&aligned) {
+                    break;
+                }
             }
         }
         // A trailing odd byte cannot form a PCM16 sample; valid streams never

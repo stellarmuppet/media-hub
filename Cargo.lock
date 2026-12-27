@@ -399,6 +399,7 @@ dependencies = [
  "media-hub-models",
  "media-hub-protocol",
  "media-hub-rpc",
+ "media-hub-voice",
  "serde",
  "serde_json",
  "tempfile",
@@ -468,6 +469,17 @@ name = "media-hub-store"
 version = "0.1.0"
 dependencies = [
  "media-hub-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "media-hub-voice"
+version = "0.1.0"
+dependencies = [
+ "media-hub-models",
  "serde",
  "serde_json",
  "tempfile",

@@ -12,6 +12,7 @@ members = [
   "crates/session",
   "crates/signal",
   "crates/store",
+  "crates/voice",
 ]
 
 [workspace.package]
