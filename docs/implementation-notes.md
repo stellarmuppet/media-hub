@@ -711,6 +711,122 @@ The hub daemon now owns the primary web listener (`crates/web`,
   worker drop, malformed JSON/unknown events, `input_too_large`, too-short and
   silence rejection, `new` reset, and handshake surface/codec errors. Config
   validation tests added in `hub::config` and `media-hub-web`.
-- **Live validation** (browser/phone against Granite + OpenCode + Qwen3-TTS)
-  is performed with the audio-engine step (`sw-0jb.4`) and recorded there.
+- **Live validation (2026-12-27, GPU 0 media server, no gpu-lock):** ad-hoc
+  raw WebSocket client against `media-hub serve` + Granite/Qwen3-TTS on
+  `amdgpu://0` + OpenCode/OpenRouter performed one live PTT turn (15 s
+  `scratch/audio/asr_en.wav` resampled to 24 kHz mono PCM16, 143 input
+  frames): transcript returned at 378 ms (ASR 334.6 ms), chat 1704.7 ms,
+  TTS TTFA 274.2 ms, `end_to_first_audio_ms = 2314.8 ms`, 332,160 output
+  24 kHz frames (13.84 s, TTS total 7.01 s), `playback.done` accepted and
+  state returned `idle`; cost $0.00029. Browser/phone validation with the
+  audio engine is recorded below.
+
+---
+
+# Web surface audio engine (`sw-0jb.4`, 2026-12-27)
+
+The SPA now runs the real WebSocket audio path against the hub; `?demo=1`
+keeps the mock transport for UI previews without microphone access.
+
+- **Transport:** `WsTransport` connects `ws(s)://<host>/ws`, sends `hello`
+  with `mh.surface.v1` + pcm16 24 kHz mono capabilities, handles `welcome`,
+  JSON events and binary frames, reconnects with capped exponential backoff
+  (400 ms → 5 s), and stops mic/playback on disconnect (`cancelLocal`) so no
+  capture is left open while offline. Session/OpenCode continuity follows the
+  active connection (a reconnect opens a fresh hub session).
+- **Capture (`AudioEngine` + `audio-worklet.js`):** PTT gesture unlocks
+  `AudioContext` and prewarms `getUserMedia({audio: {echoCancellation,
+  noiseSuppression, autoGainControl, channelCount: 1, deviceId?}})` inside the
+  gesture; capture begins when the hub's `state: listening` arrives. The
+  AudioWorklet mixes to mono, downsamples with a streaming box filter to
+  24 kHz, converts to PCM16LE in ~50 ms chunks, and posts `pcm`/`flushed`
+  messages. The page writes the 24-byte `mh.surface.v1` header (input, stream
+  id 1, current generation, `start_frame` cumulative on the 48 kHz timeline =
+  24 kHz frames × 2) and sends binary frames over the WebSocket. Stop flushes
+  the worklet (≤250 ms timeout) before `ptt.up`; cancel/interrupt/disconnect/
+  error stops all tracks and disconnects nodes immediately. No mic is open
+  while idle. Permission/device/AudioWorklet errors toast a clear message,
+  send `interrupt` if the hub entered listening, and leave typed text usable.
+- **Playback:** output binary frames are validated (24-byte header, output,
+  PCM16LE, 24 kHz mono, stream id 2, generation); frames older than the
+  current hub generation are dropped. PCM16 is decoded into Float32
+  `AudioBuffer`s (24 kHz) and scheduled contiguously as `AudioBufferSourceNode`s
+  with an ~80 ms jitter lead (gap handling from `start_frame`, re-lead on
+  underrun), through per-source gains into a master `GainNode` (volume/mute)
+  → `AnalyserNode` → destination. A new generation stops the previous queue;
+  `output.cancel`/local interrupt fades queued sources over `fade_ms`
+  (default 50 ms) and stops them. On final `turn.timing` the received chunks
+  are assembled into a 24 kHz mono WAV `Blob` and attached to the companion
+  message as a playable audio clip chip (duration from `playback_ms`), then
+  `playback.done {generation, frames_played}` is sent once TTS is complete and
+  all scheduled sources have ended (`frames_played` on the 48 kHz timeline);
+  the hub returns `state: idle`.
+- **Waveforms:** Canvas 2D strips driven by `requestAnimationFrame` from
+  `AnalyserNode.getByteTimeDomainData` (mic red, playback violet); the loop
+  runs only while capturing or playing, idle strips are static placeholders,
+  and `prefers-reduced-motion` draws static active strips without animation.
+  The microphone analyser feeds a silent sink (gain 0) so no mic audio reaches
+  the speakers.
+- **Controls/settings:** mic picker (`enumerateDevices` audioinput, refreshed
+  after permission), speaker picker via `AudioContext.setSinkId` where
+  supported (disabled with note otherwise; iOS Safari safe), volume slider
+  and mute apply immediately to the playback gain and clip replay elements;
+  echo cancellation/noise suppression/AGC constraints apply on the next
+  capture; PTT mode toggle persisted; hot-mic placeholder disabled. Settings
+  persist in `localStorage` (`media-hub.web.settings.v1`).
+- **PTT/cancel/back:** tap PTT idle → `ptt.down` → listening/capture; tap
+  again → flush → `ptt.up`; Cancel/Discard/Stop (composer or header Back) and
+  Esc call `cancelLocal` + `interrupt`; PTT while speaking cancels local
+  playback and sends `ptt.down` (half-duplex interrupt-and-listen); New chat
+  cancels and sends `new`; typed-text fallback remains usable throughout and
+  unlocks playback audio on submit. Desktop Space toggles PTT when not
+  editing; Esc cancels/closes sheets.
+- **Offline tests:** Rust integration tests above; JS syntax/render checked in
+  headless Chrome (`?demo=1` at 390×844 and 1280×900; 7 message shapes, no
+  console errors). Manual browser validation recorded below.
+
+## Live browser validation (2026-12-27, desktop headless Chrome + fake media)
+
+Environment: `media-hub serve` with `examples/poc-voice.toml` (web
+`127.0.0.1:8787`) and one `loom-serve` on GPU 0 (`amdgpu://0`, display/media
+card) at `:18084` with Granite Speech + Qwen3-TTS CustomVoice (no `gpu-lock`;
+GPU 1 untouched/free); 204 W per-card cap. Chrome
+`--headless=new --use-fake-device-for-media-stream --use-fake-ui-for-media-stream
+--use-file-for-fake-audio-capture=asr_en.wav` driven via CDP at 390×844
+(deviceScaleFactor 2) and 1280×900.
+
+- **PTT roundtrip:** Online/Idle on load; tap PTT → `Listening`, PTT
+  "Tap to stop", mic canvas animated (data URL changed across 350 ms); ~2.3 s
+  capture of fake microphone speech; tap stop → `Listening` → `Thinking`
+  (typing indicator visible) → `Speaking` → `Idle`. Transcript:
+  "Mm-hmm. Oh, yeah, yeah."; companion: "Oh good, we're really building
+  momentum here. That was riveting."; timings footer: ASR 15 ms, Chat
+  1.43 s, TTS 269 ms, First audio 1.71 s, Synth 2.57 s, Play 5.20 s,
+  Cost $0.0003; one playable audio clip chip (5.2 s); playback canvas
+  animated while speaking; zero browser exceptions/console errors.
+  Screenshot: `.tmp/poc-voice-web/web-live-phone.png` (untracked).
+- **Controls + half-duplex interrupt:** Settings sheet opened; speaker picker
+  enabled (Chrome exposes `AudioContext.setSinkId`), volume label updated to
+  40%, mute/echo toggles changed and restored/persisted. Typed turn →
+  `Speaking`; PTT tapped while speaking → `Listening` with recording state;
+  stop → second turn completed (`You: "Mm-hmm. Oh, yeah."` → companion
+  reply) with 4 messages, one audio clip chip for the completed turn (the
+  interrupted turn was not clipped), no console errors. Desktop screenshot:
+  `.tmp/poc-voice-web/web-live-desktop.png` (untracked).
+- **Cancel:** typed turn → `Speaking`; Cancel button (label "Stop") → `Idle`
+  in <1 s; no audio clip chip added for the cancelled turn; no errors.
+- **Reconnect:** killing the `media-hub serve` process flipped the pill to
+  Offline and PTT to "Offline"; restarting `serve` reconnected automatically
+  (`Online`/`Idle`) via backoff with no page reload and zero browser errors.
+- **Not yet validated here:** Android Chrome over Tailscale HTTPS
+  (`https://muppet1.<tailnet>.ts.net/`) — the phone was offline in
+  `tailscale status`; this and the Tailscale Serve runbook belong to
+  `sw-0jb.8`. `scripts/poc-voice-web.sh` prepares that flow. Gaplessness is
+  verified structurally (aligned PCM chunks, contiguous AudioBufferSourceNode
+  scheduling with 80 ms lead, single WAV clip from concatenated chunks);
+  subjective listening on the physical phone/headset is still a human check.
+- **Limitations:** fixed 80 ms jitter lead (no adaptive jitter buffer),
+  echo/NS/AGC changes apply on next PTT, speaker selection only where
+  `AudioContext.setSinkId` exists, Opus-over-WS/WebRTC and attachments are
+  later beads (`.6`/`.7`/`.5`).
 

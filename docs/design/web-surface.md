@@ -1,6 +1,10 @@
 # Web surface design note — primary phone/desktop interface (epic `sw-0jb`)
 
-Status: plan/task-out (2026-12-26), fast-follow after M2 voice POC. User
+Status: **implemented through `sw-0jb.4` (2026-12-27)** — shared voice
+pipeline, hub web listener/WS subset, SPA/PWA shell, and client audio engine/
+waveforms/PTT/cancel are live and desktop-validated; `sw-0jb.5` attachments,
+`.6` Opus-over-WS, `.7` deferred WebRTC spike, `.8` Tailscale/phone validation
+remain. Original plan/task-out (2026-12-26), fast-follow after M2 voice POC. User
 direction: the web app becomes the **primary interaction surface** going
 forward (Android Chrome on the phone, desktop Chrome at the desk), not a
 throwaway side quest; it must be planned around **multimodal expansion**
@@ -155,3 +159,47 @@ u64 start_frame (cumulative frames at 48 kHz timeline) · payload
 | `sw-0jb.6` | Opus-over-WebSocket codec upgrade (no WebRTC) | P2 | blocked by `.4` |
 | `sw-0jb.7` | Deferred WebRTC/Opus transport spike | P3 | blocked by `.6`; only if WS+Opus insufficient |
 | `sw-0jb.8` | Tailscale runbook + phone/desktop validation + metrics | P2 | blocked by `.2`, `.4` |
+
+## Implementation notes added 2026-12-27 (as built in `.1`–`.4`)
+
+- **Client→hub extension:** `text.send {text}` runs a typed-text turn without
+  ASR (hub emits `transcript` with `source:"text"`, `asr_ms:0`, then the same
+  chat/gate/TTS flow); `new` resets OpenCode session/history and turn ids;
+  `ping {ts?}` echoes `pong {ts?}`. `ptt.down` starts listening with a fresh
+  generation/turn id; `ptt.up` commits the buffered 24 kHz mono PCM16 input
+  (WAV assembled on the hub) when ≥20 ms and above the −50 dBFS silence floor.
+- **Hub→client details:** `welcome` carries `protocol`, `surface_id`,
+  `session_id`, `codec:"pcm16"`, `streams {input:1, output:2}`, input/output
+  geometry, `companion`, and `limits.max_input_bytes`. `state` includes
+  `generation` and optional `turn_id`. `response.text` has `held: true` plus
+  `offer`/`reason` for gate-held replies (`text` is always the full reply).
+  `turn.timing` is sent twice: `final:false` after chat (record/asr/chat/cost/
+  gate/phrases/session) and `final:true` after TTS (adds TTS TTFA,
+  end-to-first-audio, TTS total, and playback duration estimate); clients merge
+  updates by `turn_id`. Output binary frames use stream id 2, 24 kHz mono
+  PCM16LE, generation, and `start_frame` on the 48 kHz hub timeline (24 kHz
+  frame count × 2); input frames likewise advance `start_frame` by frames × 2.
+  `output.cancel {generation, fade_ms}` carries the cancelled generation
+  (server bumps to a new generation for the next state); `playback.done
+  {generation, frames_played}` returns speaking → idle (with a playback
+  duration + 1.5 s fallback timer if the client disappears).
+- **Assets/routes:** `/` `/index.html` `/app.js` `/audio-worklet.js`
+  `/style.css` `/manifest.webmanifest` `/icon.svg` `/icon-192.png`
+  `/icon-512.png` `/demo.webm`; `GET /healthz`; `POST /api/attachments` →
+  `501 not_implemented` (reserved for `.5`). `?demo=1` runs the UI against an
+  in-page demo transport (no mic/WS) with sample multimodal content.
+- **Audio engine:** vanilla JS `AudioEngine` (Web Audio + AudioWorklet) with
+  80 ms jitter lead contiguous scheduling, fade-on-cancel, WAV clip attachment
+  per completed turn, analyser waveforms (reduced-motion aware), volume/mute/
+  echo-NS-AGC/mic/speaker controls (speaker via `AudioContext.setSinkId` where
+  available), reconnect backoff, half-duplex PTT interrupt-and-listen.
+- **Event log:** `web.started`/`web.stopped` plus per-session `web.session.open`,
+  `web.turn`, `web.transcript`, `web.response`, `web.turn.timing`,
+  `web.output.cancel`, `web.playback.done`, `web.playback.timeout`,
+  `web.conversation.reset`, `web.error`, `web.session.close` (constants in
+  `media_hub_protocol::event`).
+- **Validation evidence and limitations:** see
+  `docs/implementation-notes.md` sections for `sw-0jb.1`–`.4` (desktop headless
+  Chrome fake-media PTT/cancel/reconnect metrics; live WS PTT turn metrics;
+  phone/Tailscale validation still `sw-0jb.8`).
+

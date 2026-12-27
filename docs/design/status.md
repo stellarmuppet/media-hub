@@ -237,7 +237,17 @@ Locked / decided for v0:
   optimization, `.8` media-hub chat/web integration. Vision projector deferred;
   multi-GPU/TP out of scope. Ready for a standalone porting agent.
 - **Web surface = primary interface (2026-12-26, user; epic `sw-0jb`):**
-  next working phase. Single-page web app on Android Chrome (primary) +
+  **`.1`–`.4` landed 2026-12-27** (shared `media-hub-voice` pipeline; hub
+  `crates/web` listener + embedded SPA/PWA + `/ws mh.surface.v1` subset;
+  mobile-first multimodal UI; Web Audio/AudioWorklet engine with PTT,
+  80 ms-lead TTS playback, waveforms, cancel/interrupt, controls, reconnect).
+  Desktop headless Chrome fake-media validation passed (PTT transcript →
+  reply → 5.2 s audio clip, timings ASR 15 ms / chat 1.43 s / TTS 269 ms /
+  first audio 1.71 s; cancel + reconnect; zero browser errors); live WS client
+  PTT turn against Granite+OpenCode+Qwen3-TTS passed. Next: `.5` multimodal
+  attachment pipeline, `.6` Opus-over-WS, `.8` Tailscale Serve runbook +
+  phone validation (Android Chrome was offline; phone check pending), `.7`
+  deferred WebRTC spike. Single-page web app on Android Chrome (primary) +
   desktop Chrome (testing/desk), iOS Safari standards-compatible; integrated
   into `media-hub serve` (`[web]` config, new `crates/web`) and sharing the
   voice pipeline with `talk`, not a throwaway server. WS + PCM16 (24 kHz mono)
@@ -324,12 +334,16 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    `.5` validation gate; `.6` DFlash2/MTP, `.7` optimization, `.8` media-hub
    integration follow. GPU 1 single-card under `gpu-lock`; vision/TP out of
    scope.
-2. **Primary web surface (epic `sw-0jb`, next up for lead/parallel agents;
-   plan `docs/design/web-surface.md`)**: `sw-0jb.1` shared voice pipeline and
-   `sw-0jb.3` SPA shell are ready now in parallel, then `.2` hub web-surface
-   server (daemon HTTP/PWA + WS `mh.surface.v1` subset), `.4` audio engine/
-   waveforms/controls, `.8` Tailscale Serve phone/desktop validation; `.5`
-   attachments, `.6` Opus-over-WS, `.7` deferred WebRTC spike follow.
+2. **Primary web surface (epic `sw-0jb`; plan `docs/design/web-surface.md`)**:
+   `.1` shared voice pipeline, `.2` hub listener/WS subset, `.3` SPA/PWA
+   shell, `.4` audio engine/waveforms/controls/PTT·cancel are **closed
+   2026-12-27** (media-hub commits `8846d9d`, `8e78c95`, `ab9bdb5` + audio
+   engine commit; live validation in `docs/implementation-notes.md`). Next:
+   `.5` multimodal attachments (photos/short video/short audio), `.6`
+   Opus-over-WS, `.8` Tailscale Serve runbook + Android Chrome phone
+   validation (phone was offline in `tailscale status`); `.7` deferred WebRTC
+   spike stays P3. `scripts/poc-voice-web.sh` starts GPU 0 Loom + hub serve
+   and prints local/Tailscale URLs (manual use, no `gpu-lock`).
 3. **M2 (`sw-fr2.3`) in progress — voice POC live** (`sw-fr2.3.1` closed):
    `scripts/poc-voice-servers.sh` (one `loom-serve` on GPU 0 `amdgpu://0` at
    :18084 with Granite ASR + Qwen3-TTS; media card, no `gpu-lock`),
@@ -401,11 +415,11 @@ bit-exact). **GPU allocation (2026-12-27):** GPU 1 `amdgpu://1` (PCI
 constrained to that card under `tools/gpu-lock`; GPU 0 `amdgpu://0` (PCI
 23:00.0, DRM card1) = display card + media models (ASR/TTS) without
 `gpu-lock`; `gpu-lock` preflight ignores explicit GPU0 media processes; MOTD
-rev `a23197d0…` acked. **Web surface epic `sw-0jb` (next up, primary
-interface):** plan `docs/design/web-surface.md`; tasks `.1`–`.8`, `.1`
-(shared voice pipeline) and `.3` (multimodal SPA shell) ready now; WS+PCM v0,
-Opus-over-WS later, WebRTC deferred, multimodal attachments planned; Tailscale
-Serve HTTPS. **Qwen4 port epic `sw-3g9` (standalone agent ready):** repo
+rev `a23197d0…` acked. **Web surface epic `sw-0jb` (primary
+interface):** plan `docs/design/web-surface.md`; `.1`–`.4` closed (pipeline,
+hub listener/WS, SPA/PWA shell, audio engine; live desktop headless Chrome
+PTT/cancel/reconnect validated); remaining `.5` attachments, `.6`
+Opus-over-WS, `.8` Tailscale phone validation, `.7` deferred WebRTC. **Qwen4 port epic `sw-3g9` (standalone agent ready):** repo
 `sources/qwen4-loom` `afe6d29` scaffold; checkpoints + preview artifact
 verified/archived read-only; goal `docs/goals/qwen4-port.md`; tasks `.1`
 foundation ready → `.2` FP8/host expert bank/MRU cache/PLE paging → `.3`

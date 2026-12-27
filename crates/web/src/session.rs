@@ -598,7 +598,6 @@ impl Session {
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let was_speaking = self.status == Status::Speaking;
-        let had_activity = self.active.is_some() || self.listening.is_some();
         if let Some(active) = self.active.take() {
             active.cancel.cancel();
         }
@@ -606,8 +605,6 @@ impl Session {
         let (old_generation, new_generation) = self.bump_generation();
         if was_speaking {
             send_output_cancel(sink, old_generation, OUTPUT_FADE_MS).await?;
-        }
-        if was_speaking || (had_activity && self.status != Status::Idle) {
             self.record(
                 "web.output.cancel",
                 json!({
@@ -794,7 +791,6 @@ impl Session {
             .await;
         };
         let was_speaking = self.status == Status::Speaking;
-        let had_activity = self.active.is_some() || self.listening.is_some();
         if let Some(active) = self.active.take() {
             active.cancel.cancel();
         }
@@ -802,8 +798,6 @@ impl Session {
         let (old_generation, new_generation) = self.bump_generation();
         if was_speaking {
             send_output_cancel(sink, old_generation, OUTPUT_FADE_MS).await?;
-        }
-        if had_activity {
             self.record(
                 "web.output.cancel",
                 json!({
