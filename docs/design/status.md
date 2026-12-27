@@ -345,7 +345,7 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    `.1` shared voice pipeline, `.2` hub listener/WS subset, `.3` SPA/PWA
    shell, `.4` audio engine/waveforms/controls/PTT·cancel, `.5` multimodal
    attachment pipeline are **closed 2026-12-27** (media-hub commits
-   `8846d9d`, `8e78c95`, `ab9bdb5`, `3c1ac86` + attachment commit; live
+   `8846d9d`, `8e78c95`, `ab9bdb5`, `3c1ac86`, `bee36ce`; live
    validation in `docs/implementation-notes.md`). Next: `.6` Opus-over-WS,
    `.8` Tailscale Serve runbook + Android Chrome phone validation (phone was
    offline in `tailscale status`); `.7` deferred WebRTC spike stays P3.
