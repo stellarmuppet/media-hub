@@ -78,6 +78,30 @@ Loom model packages / native continuing recognition stream semantics
   routing + a minimal continuing-input host; it must reuse Loom model packages
   and upstream recognition stream/service code rather than vendoring or
   forking the Loom runtime. Fixture backend is dependency-free.
+- **Moonshine host validated (`sw-aw7.2`, `loom-serve-voice@1f2b3b1`):**
+  the reference server can load `cache/loom/moonshine-streaming-tiny` model
+  card through upstream `loom_serve_model_configuration_*` /
+  `loom_serve_recognition_load_*` and serve it through the native
+  `loom_serve_recognition_stream_service_*` continuing stream on GPU 0
+  (`amdgpu://0`, no `gpu-lock`). Wire profile: models `moonshine`,
+  `moonshine-ai/moonshine-streaming-tiny`, `moonshine-streaming-tiny`;
+  transcript output only (activity/observation -> `unsupported_output`);
+  omit `language`/`prompt` (or `"en"` / no prompt); 16 kHz mono PCM16 geometry
+  (host converts to F32LE); limits `max_input_frames=655360`,
+  `input_credit_frames=320` (20 ms native quantum), `max_unacked_events=64`;
+  native consumption drives `input.credit`; statistics include `native_*_ms`
+  timing breakdown. `loom-serve-voice` embeds the fixture model alongside
+  Moonshine. Prototype host links upstream implementation targets via the
+  local `../hrx-system` override with `build --nocheck_visibility` (no
+  `hrx-system` edits); upstream public embedding/aliases remain a `.4`
+  alignment question. GPU 0 validation: exact reference transcript
+  `"Good day, streaming speech should remain clear when the listener
+  interrupts."` on 61,440-frame `short.pcm` (3.84 s), 10 transcript events /
+  296 batches, open->complete ~1.29-1.35 s (RTF ≈0.34-0.35), first transcript
+  ~0.09-0.17 s; chunk 160/320, 3 concurrent streams, 100-frame partial EOF
+  and 1 s silence empty transcripts, fixture coexistence, graceful SIGTERM
+  exit 0. Test client `scripts/moonshine_smoke.py`. CPU Moonshine reference
+  is unavailable upstream (AMDGPU-only kernels); fixture tests cover CPU.
 - **Finite fallback remains:** cold `/v1/audio/transcriptions` via
   `loom-serve` stays for PTT/final fallback and for Granite until
   half-streaming lands. Final transcript of record at commit remains
@@ -91,9 +115,9 @@ Loom model packages / native continuing recognition stream semantics
 
 | Bead | Task | Pri | Depends | Notes |
 | --- | --- | --- | --- | --- |
-| `sw-aw7.1` | loom-serve-voice: protocol shell (`loom.stream.v1`) + fixture-backed streaming server + conformance tests | P1 | — | Ready now; dependency-free Bazel/upstream conventions; credits/EOF/cancel/events/observation/stats |
-| `sw-aw7.2` | loom-serve-voice: bring up Moonshine Streaming Tiny backend (continuing input) and validate protocol | P1 | `.1` | Use/adapt existing hrx-library package; GPU 0 media/no lock + CPU reference; host/upstream gaps doc |
-| `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | Narrow hub client/role; tap-opened bounded window; deterministic policy; Granite remains final for spike; minimal UI |
+| `sw-aw7.1` | loom-serve-voice: protocol shell (`loom.stream.v1`) + fixture-backed streaming server + conformance tests | P1 | — | **Closed 2026-12-27 @ `aaae625`** — fixture protocol shell + WebSocket `/v1/stream` server + 5 tests, `./scripts/ci.sh` passes |
+| `sw-aw7.2` | loom-serve-voice: bring up Moonshine Streaming Tiny backend (continuing input) and validate protocol | P1 | `.1` | **Closed 2026-12-27 @ `1f2b3b1`** — native Loom recognition stream service host on GPU 0 (`amdgpu://0`, no `gpu-lock`), transcript-only profile (`input_credit_frames=320`, `max_input_frames=655360`, 4 resident slots), exact reference transcript on `short.pcm` (open->complete ~1.29-1.35 s, first transcript ~0.09-0.17 s), concurrent/partial/silence/fixture-coexistence validated; `scripts/moonshine_smoke.py` client; upstream host bridge uses `@hrx` targets + `--nocheck_visibility` pending `.4` consult |
+| `sw-aw7.3` | media-hub: streaming recognition role + Tap-to-Start policy spike against loom-serve-voice | P1 | `.1`, `.2` | **Ready now**; narrow hub client/role; tap-opened bounded window; deterministic policy; Granite remains final for spike; minimal UI |
 | `sw-aw7.4` | Upstream alignment consult: compare `loom.stream.v1` + Moonshine host with `hrx-system #2056 /v1/realtime` + native recognition stream | P2 | `.3` | Read-only study + concrete proposal; consult lead after prototype; no upstream writes |
 | `sw-aw7.5` | Granite Speech 470M half-streaming mode (continuing encode/cache, fast final) in `granite-speech-loom` | P1 | `.1` | Preserve cold path; GPU0 + x86 CPU tests/metrics; docs |
 | `sw-aw7.6` | Qwen3-ASR-1.7B half-streaming mode (cached encoder/KV) + default-ASR TTFT evaluation | P1 | `.1` | Preserve cold path; measure first-token/commit-final vs Granite; recommend default/fallback policy |
@@ -107,15 +131,21 @@ not delete them. `sw-gra.8` (Nemotron streaming port) and `sw-gra.10`
 
 ## First spike definition (`.1` → `.3`)
 
-1. `.1`: protocol shell + deterministic fixture backend, tests for ordering,
-   coverage, credits/backpressure, unacked-event stalls, EOF, cancel,
-   malformed input, limits, stats.
-2. `.2`: Moonshine Streaming Tiny real backend via a minimal continuing-input
-   host using upstream recognition stream/service semantics; transcript
-   revisions/finals/stats over `loom.stream.v1`; evidence on GPU 0 / CPU.
-3. `.3`: hub client role + explicit Tap-to-Start bounded listening window +
-   deterministic observation/policy spike; existing Granite full-context final
-   for the spike; minimal UI (no chatty option/beta).
+1. `.1` (**done** 2026-12-27 @ `aaae625`): protocol shell + deterministic
+   fixture backend, tests for ordering, coverage, credits/backpressure,
+   unacked-event stalls, EOF, cancel, malformed input, limits, stats.
+2. `.2` (**done** 2026-12-27 @ `1f2b3b1`): Moonshine Streaming Tiny real
+   backend via a minimal continuing-input host using upstream recognition
+   stream/service semantics; transcript revisions/finals/stats over
+   `loom.stream.v1`; GPU 0 (`amdgpu://0`, no `gpu-lock`) evidence recorded in
+   `loom-serve-voice/docs/spike.md` (CPU reference unavailable upstream).
+3. `.3` (**ready, next**): hub client role + explicit Tap-to-Start bounded
+   listening window + deterministic observation/policy spike; existing
+   Granite full-context final for the spike; minimal UI (no chatty option/
+   beta). Note Moonshine currently emits transcript only (no EOU observation);
+   fixture/scripted fake server can supply `activity`/`observation` until
+   model fan-out. Hub should send Moonshine-compatible request context
+   (omit language/prompt or `"en"` and no prompt) when targeting Moonshine.
 4. `.4`: prototype-driven upstream alignment consultation.
 5. `.5`/`.6` model package half-streaming tasks can proceed in parallel after
    `.1` establishes the continuing-stream contract.

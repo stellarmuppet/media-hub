@@ -239,7 +239,7 @@ Locked / decided for v0:
   end-to-audio 1293 ms.
 - **Streaming audio back-plane = active direction (2026-12-27, ADR-0008,
   epic `sw-aw7`):** new owned repo `stellarmuppet/loom-serve-voice`
-  (`sources/loom-serve-voice`, bootstrap `e8cf284`) as a reference streaming
+  (`sources/loom-serve-voice`, head `1f2b3b1`) as a reference streaming
   voice server expected to be subsumed by upstream `loom-serve` (not a
   permanent fork; upstream hrx-system conventions/build setup). Candidate
   `loom.stream.v1` mirrors Loom native continuing recognition stream semantics
@@ -248,12 +248,20 @@ Locked / decided for v0:
   score event (EOU/turn-complete/semantic-VAD/audio events); server emits
   observations, hub/decision layer owns policy. Plan
   `docs/design/streaming-audio.md`; repo docs `protocol.md`,
-  `upstream-alignment.md`, `spike.md`. First backend: existing Moonshine
-  Streaming Tiny Loom package (MIT, streaming incremental) via a minimal
-  continuing-input host, fixture backend first; model fan-out later.
-  **Half-streaming required** for Granite 470M and Qwen3-ASR-1.7B (feed
-  packets to encode/cache, fast final at commit); if latency hides well,
-  Qwen3-ASR becomes default ASR with Granite fast fallback, optimizing
+  `upstream-alignment.md`, `spike.md`. **`.1` protocol shell + fixture
+  backend/server closed @ `aaae625`; `.2` Moonshine Streaming Tiny
+  continuing-input backend closed @ `1f2b3b1`** (native Loom recognition
+  stream service on GPU 0 `amdgpu://0`, no `gpu-lock`; transcript-only wire
+  profile, `input_credit_frames=320`, `max_input_frames=655360`, 4 resident
+  slots; exact reference transcript on 3.84 s `short.pcm`, open->complete
+  ~1.29–1.35 s, first transcript ~0.09–0.17 s; concurrent/partial/silence and
+  fixture coexistence validated; `scripts/moonshine_smoke.py` client; host
+  bridge links upstream `@hrx` implementation targets with temporary
+  `--nocheck_visibility`, documented for `.4` consult). Next **`.3` media-hub
+  streaming role + Tap-to-Start policy spike** (ready). **Half-streaming
+  required** for Granite 470M and Qwen3-ASR-1.7B (feed packets to
+  encode/cache, fast final at commit); if latency hides well, Qwen3-ASR
+  becomes default ASR with Granite fast fallback, optimizing
   time-to-first-token/audio. Align with upstream `#2056` `/v1/realtime` and
   native stream contracts; consult lead on concrete design after prototype.
   Tasks `sw-aw7.1`–`.7`; media/streaming models GPU 0 only (no `gpu-lock`);
@@ -377,21 +385,28 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 ## Next steps
 
 1. **Streaming audio back-plane (epic `sw-aw7`, active; ADR-0008)**:
-   - Start **`sw-aw7.1`** in `sources/loom-serve-voice`: implement
-     `loom.stream.v1` protocol shell + deterministic fixture backend +
-     conformance tests (Bazel/upstream conventions, `./scripts/ci.sh`).
-   - Then **`.2`** Moonshine Streaming Tiny continuing-input backend via a
-     minimal host reusing Loom native recognition stream semantics (GPU 0
-     media card, no `gpu-lock`; CPU reference); **`.3`** media-hub streaming
-     recognition role + explicit Tap-to-Start deterministic policy spike
-     (Granite still final for the spike; minimal UI).
+   - **`.1` closed @ `aaae625`** (protocol shell `loom.stream.v1` +
+     deterministic fixture backend + WebSocket server/CLI + conformance
+     tests) and **`.2` closed @ `1f2b3b1`** (Moonshine Streaming Tiny
+     continuing-input backend over native Loom recognition stream service on
+     GPU 0, transcript-only wire profile + `scripts/moonshine_smoke.py`;
+     evidence in `sources/loom-serve-voice/docs/spike.md`; `./scripts/ci.sh`
+     5 tests pass).
+   - **Next: `.3`** media-hub streaming recognition role + explicit
+     Tap-to-Start deterministic policy spike against `loom-serve-voice`
+     (Granite still final transcript for the spike; minimal UI; no chatty
+     options/beta). Moonshine currently exposes transcript only; use
+     fixture/scripted fake server or fake observations in policy tests until
+     model fan-out.
    - **`.5`** Granite 470M and **`.6`** Qwen3-ASR-1.7B half-streaming modes
-     (continuing audio encode/cache, fast final at commit) can proceed after
-     `.1` in their model repos; evaluate Qwen3-ASR as default ASR with
-     Granite fast fallback optimizing time-to-first-token/audio.
+     (continuing audio encode/cache, fast final at commit) can proceed in
+     their model repos now that `.1` wire contract is concrete; evaluate
+     Qwen3-ASR as default ASR with Granite fast fallback optimizing
+     time-to-first-token/audio.
    - **`.4`** upstream alignment consult (`hrx-system #2056` `/v1/realtime`
-     + native stream contract) once `.3` prototype exists; **`.7`** model/EOU
-     fan-out (Parakeet EOU / Kyutai / EOU score sources) later.
+     + native stream contract + public embedding/visibility gap from `.2`
+     host bridge) once `.3` prototype exists; **`.7`** model/EOU fan-out
+     (Parakeet EOU / Kyutai / EOU score sources) later.
 2. **Qwen4 port (epic `sw-3g9`, standalone agent active on GPU 1 —
    DO NOT TOUCH `sources/qwen4-loom` until it is time to review)** — repo
    `sources/qwen4-loom`; checkpoints/archives read-only; goal prompt
@@ -474,13 +489,14 @@ remaining `models.bench`/CPU-fixture conformance. Web surface epic `sw-0jb`
 `.1`–`.5` + `.8` closed: hub web listener/`mh.surface.v1` subset, PWA SPA,
 AudioWorklet engine/waveforms/controls/PTT/cancel, attachments, Tailscale
 Serve HTTPS + user-validated desktop/mobile (direct + installed PWA); `.6`
-Opus-over-WS and `.7` deferred WebRTC remain. **Streaming audio is now the
+Opus-over-WS and `.7` deferred WebRTC remain. **Streaming audio is the
 active direction (ADR-0008, epic `sw-aw7`):** new repo `loom-serve-voice`
-(`e8cf284`, candidate `loom.stream.v1`, upstream-aligned scaffold; expected
-to be subsumed by upstream `loom-serve`); `.1` protocol shell+fixture,
-`.2` Moonshine Streaming Tiny backend, `.3` hub streaming role + Tap-to-Start
-policy spike, `.4` upstream alignment consult, `.5` Granite half-streaming,
-`.6` Qwen3-ASR half-streaming + default-ASR TTFT eval, `.7` streaming model
+(`1f2b3b1`, candidate `loom.stream.v1`, expected to be subsumed by upstream
+`loom-serve`); `.1` protocol shell+fixture **closed @ `aaae625`**, `.2`
+Moonshine Streaming Tiny backend **closed @ `1f2b3b1`** (GPU 0 evidence
+recorded), `.3` hub streaming role + Tap-to-Start policy spike **ready
+next**, `.4` upstream alignment consult, `.5` Granite half-streaming, `.6`
+Qwen3-ASR half-streaming + default-ASR TTFT eval, `.7` streaming model
 fan-out. Prior "no streaming / no independent wire protocol" guidance is
 obsolete. GPU 1 + `qwen4-loom` dedicated to parallel Qwen4 port (`sw-3g9`);
 media/streaming models on GPU 0 without `gpu-lock`. GPU 1 lock free at last
