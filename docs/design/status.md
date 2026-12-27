@@ -337,8 +337,8 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 2. **Primary web surface (epic `sw-0jb`; plan `docs/design/web-surface.md`)**:
    `.1` shared voice pipeline, `.2` hub listener/WS subset, `.3` SPA/PWA
    shell, `.4` audio engine/waveforms/controls/PTT·cancel are **closed
-   2026-12-27** (media-hub commits `8846d9d`, `8e78c95`, `ab9bdb5` + audio
-   engine commit; live validation in `docs/implementation-notes.md`). Next:
+   2026-12-27** (media-hub commits `8846d9d`, `8e78c95`, `ab9bdb5`,
+   `3c1ac86`; live validation in `docs/implementation-notes.md`). Next:
    `.5` multimodal attachments (photos/short video/short audio), `.6`
    Opus-over-WS, `.8` Tailscale Serve runbook + Android Chrome phone
    validation (phone was offline in `tailscale status`); `.7` deferred WebRTC
