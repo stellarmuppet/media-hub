@@ -316,45 +316,41 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
-0. **Primary web surface (epic `sw-0jb`, next up; plan
-   `docs/design/web-surface.md`)**: start with `sw-0jb.1` shared voice
-   pipeline and `sw-0jb.3` SPA shell in parallel, then `sw-0jb.2` hub
-   web-surface server (daemon HTTP/PWA + WS `mh.surface.v1` subset), then
-   `sw-0jb.4` audio engine/waveforms/controls and `sw-0jb.8` Tailscale Serve
-   phone/desktop validation; `sw-0jb.5` attachments, `.6` Opus-over-WS,
-   `.7` deferred WebRTC spike follow.
-1. **M2 (`sw-fr2.3`) in progress — try the voice POC** (`sw-fr2.3.1`):
+1. **Qwen4 port (epic `sw-3g9`, standalone agent ready)** — hand
+   `docs/goals/qwen4-port.md` to a standalone agent and start `sw-3g9.1`;
+   repo `sources/qwen4-loom` (`afe6d29` scaffold); checkpoints verified and
+   archived read-only; task chain `.1` foundation → `.2` native FP8/host bank/
+   MRU expert cache/PLE paging → `.3` forward core → `.4` text ABI 2/card →
+   `.5` validation gate; `.6` DFlash2/MTP, `.7` optimization, `.8` media-hub
+   integration follow. GPU 1 single-card under `gpu-lock`; vision/TP out of
+   scope.
+2. **Primary web surface (epic `sw-0jb`, next up for lead/parallel agents;
+   plan `docs/design/web-surface.md`)**: `sw-0jb.1` shared voice pipeline and
+   `sw-0jb.3` SPA shell are ready now in parallel, then `.2` hub web-surface
+   server (daemon HTTP/PWA + WS `mh.surface.v1` subset), `.4` audio engine/
+   waveforms/controls, `.8` Tailscale Serve phone/desktop validation; `.5`
+   attachments, `.6` Opus-over-WS, `.7` deferred WebRTC spike follow.
+3. **M2 (`sw-fr2.3`) in progress — voice POC live** (`sw-fr2.3.1` closed):
    `scripts/poc-voice-servers.sh` (one `loom-serve` on GPU 0 `amdgpu://0` at
    :18084 with Granite ASR + Qwen3-TTS; media card, no `gpu-lock`),
-   `media-hub --config examples/poc-voice.toml serve`, then
-   `media-hub --config examples/poc-voice.toml talk` (Space/Enter PTT, Esc
-   cancel, q quit) or `--json talk --once-text "..."`. Chat uses OpenCode with
-   `openrouter/~deepseek/deepseek-v4-flash-latest` (configurable); persona at
-   `<state_dir>/companion/AGENTS.md`; PTT while speaking cancels and listens.
-   Remaining M2: optional control-sensor streaming/#2056 spike,
-   `models.bench`, broader Loom CPU-fixture conformance. After M2, M3
-   (`sw-fr2.4`) unblocks. All three model packages are available for live/GPU
-   tests under `gpu-lock` (serving commands in each package README).
-2. **All three model ports are closed and pushed (2026-12-25)**: Qwen3-ASR
-   `sw-gra.1`–`.5` + opt `sw-gra.11` (`qwen3-asr-loom` @ `91ad1cb`); Granite
-   `sw-gra.6` + opt `.12.1`–`.12.4` (`granite-speech-loom` @ `47fed02`);
-   Qwen3-TTS `sw-tts-nlt.1` + opt `.2.1`–`.2.3` (`qwen3-tts-loom` @
-   `c0f35bd`). No agents mid-flight; GPU 1 lock free. Details above.
-3. **Optimization / follow-ups after feel testing:** TTS architecture pass
-   `sw-tts-nlt.2.4` (P2 deferred; codec state reuse, talker/codec overlap,
-   internal batching, time-to-first-frame metric; external comparison in
-   `sw-tts-nlt.2` comments); TTS voice audition TUI `sw-tts-nlt.3` (separable
-   P2); two-pass ASR policy `sw-gra.13` (Granite live + Qwen3-ASR fidelity on
-   raw audio for agents, P2); `sw-gra.12.5`–`.12.8` (P3 deferred Granite
-   micro-fusions), wave-2 ports `sw-gra.7`–`.10` (P2 ready), and TTS candidate
-   follow-ups (Kokoro/Chatterbox/etc.) for future capacity.
-4. Advance `sw-4fe` (archive/provenance workflow) — checkpoints for Qwen3-ASR,
-   Granite and all six Qwen3-TTS repos are archived/verified in practice;
+   `media-hub --config examples/poc-voice.toml serve`, then `talk`
+   (Space/Enter PTT, Esc cancel, q quit) or `--json talk --once-text "..."`.
+   Chat uses OpenCode/OpenRouter; persona at `<state_dir>/companion/AGENTS.md`;
+   PTT while speaking cancels and listens. Remaining M2: optional
+   control-sensor streaming/#2056 spike, `models.bench`, broader Loom
+   CPU-fixture conformance. Then M3 (`sw-fr2.4`) unblocks.
+4. **Settled model ports:** Qwen3-ASR (`91ad1cb`), Granite (`47fed02`),
+   Qwen3-TTS (`c0f35bd`) closed/pushed; Qwen4 repo `qwen4-loom` `afe6d29`.
+   Follow-ups: TTS architecture pass `sw-tts-nlt.2.4` (P2 deferred), TTS voice
+   audition TUI `sw-tts-nlt.3` (P2), two-pass ASR policy `sw-gra.13` (P2),
+   Granite P3 `.12.5`–`.12.8`, wave-2 ASR ports `sw-gra.7`–`.10` (P2 ready).
+5. Advance `sw-4fe` (archive/provenance workflow) — now exercised for ASR,
+   Granite, six Qwen3-TTS repos, and Qwen4 checkpoints + preview artifact;
    capture lessons + workflow.
-5. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
+6. M4/M6 need new model ports (decision model, Smart Turn/VAD, wake word
    "muppet", TTS candidates) — file beads/agents following the
-   model-implementation guide when reached (Qwen3-TTS under `sw-tts-nlt.1`).
-6. Before any Loom upgrade/fork serving change: refresh
+   model-implementation guide when reached.
+7. Before any Loom upgrade/fork serving change: refresh
    `docs/analysis/loom-upstream-wip-inventory.md` (speech draft stack
    #4234/#4240/#4230/#4241, realtime reference #2056, continuing text #2132
    blocked); engine A stays `loom-serve` HTTP for v0.
@@ -387,26 +383,36 @@ gpu-lock run --owner <agent> --bead <id> --mode functional|benchmark -- <CMD...>
 
 See `docs/implementation-notes.md` for crate layout, wire details (§M0 and
 §M1 audio plane), CLI/exit codes, toolchain setup, live check results and
-deviations. Post-compaction state (2026-12-26): M0 (`sw-fr2.1`) closed @
-media-hub `b2d4bc3`; M1 (`sw-fr2.2`) closed @ `3c86738` + fixes `c8ccd91`
-(content prebuffer/playback ring/underrun counter) + docs `fa83815` (VOID
-loopback clean); 90 tests pass via `./scripts/ci.sh`. All three model ports
-settled and synced: Qwen3-ASR-1.7B (`sw-gra.1`–`.5`, `.11`; `qwen3-asr-loom`
-@ `91ad1cb`), Granite 470M TurboCTC (`sw-gra.6`, `.12.1`–`.12.4`;
-`granite-speech-loom` @ `47fed02`), Qwen3-TTS-12Hz 1.7B (`sw-tts-nlt.1`,
-`.2.1`–`.2.3`; `qwen3-tts-loom` @ `c0f35bd`, GPU RTF 0.525/0.529/0.551,
-TTFA p50 289–299 ms, bit-exact PCM); future architecture pass
-`sw-tts-nlt.2.4` open P2; wave-2 `sw-gra.7`–`.10` and `sw-4fe` ready P2;
-no agents mid-flight, GPU 1 lock free. Root provenance (`docs/setup.md`,
-`workspace.toml`) committed and `/checkpoints/` gitignored (local weights
-never checked in). **M2 model plane + voice POC live (2026-12-26)**: `talk`
-PTT TUI, OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, one
-`loom-serve` with both models on :18084, daemon
-`audio.ptt.*`/`audio.append`/`audio.append_pcm`/`audio.cancel`; chat
-subprocess latency dominates end-to-audio (1.0-2.3 s measured); next:
-feel-test the POC, then finish remaining M2 pieces / start M3 (`sw-fr2.4`).
-Primary next phase is the web surface epic `sw-0jb` (plan in
-`docs/design/web-surface.md`).
+deviations. **Resume snapshot (2026-12-27; latest commits: media-hub
+`81450f4`, root `0b1e919`, qwen4-loom `afe6d29`):** M0 (`sw-fr2.1`) and M1
+(`sw-fr2.2`, fixes `c8ccd91` + `fa83815`) closed; 90 offline tests pass via
+`./scripts/ci.sh`. M2 model plane in progress: models crate (Loom HTTP
+client, role registry, OpenCode adapter), `models.*` RPCs, debug CLIs, and the
+voice POC `talk` TUI (`sw-fr2.3.1` closed @ media-hub `696b5df`/later):
+OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, one `loom-serve` on
+GPU 0 `amdgpu://0` at :18084, daemon `audio.ptt.*`/`audio.append`/
+`audio.append_pcm`/`audio.cancel`; measured Granite ~36–97 ms, TTS TTFA
+~270–290 ms/RTF ~0.50, end-to-audio 1.3–2.65 s (OpenCode subprocess dominates).
+Settled model ports: Qwen3-ASR-1.7B (`qwen3-asr-loom` @ `91ad1cb`), Granite
+470M (`granite-speech-loom` @ `47fed02`), Qwen3-TTS-12Hz 1.7B
+(`qwen3-tts-loom` @ `c0f35bd`, RTF 0.525/0.529/0.551, TTFA 289–299 ms,
+bit-exact). **GPU allocation (2026-12-27):** GPU 1 `amdgpu://1` (PCI
+4c:00.0, DRM card0) = primary compute, dedicated to primary LLM (Qwen4)
+constrained to that card under `tools/gpu-lock`; GPU 0 `amdgpu://0` (PCI
+23:00.0, DRM card1) = display card + media models (ASR/TTS) without
+`gpu-lock`; `gpu-lock` preflight ignores explicit GPU0 media processes; MOTD
+rev `a23197d0…` acked. **Web surface epic `sw-0jb` (next up, primary
+interface):** plan `docs/design/web-surface.md`; tasks `.1`–`.8`, `.1`
+(shared voice pipeline) and `.3` (multimodal SPA shell) ready now; WS+PCM v0,
+Opus-over-WS later, WebRTC deferred, multimodal attachments planned; Tailscale
+Serve HTTPS. **Qwen4 port epic `sw-3g9` (standalone agent ready):** repo
+`sources/qwen4-loom` `afe6d29` scaffold; checkpoints + preview artifact
+verified/archived read-only; goal `docs/goals/qwen4-port.md`; tasks `.1`
+foundation ready → `.2` FP8/host expert bank/MRU cache/PLE paging → `.3`
+forward core → `.4` text ABI 2/card → `.5` validation; `.6` DFlash2/MTP,
+`.7` optimization, `.8` media-hub chat/web integration follow; vision/TP out
+of scope. No agents mid-flight; GPU 1 lock free; root `docs/setup.md` +
+`workspace.toml` + `AGENTS.md` + MOTD registered; no weights checked in.
 System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.
