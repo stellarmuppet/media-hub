@@ -97,7 +97,23 @@ fi
 
 if [ "$TAILSCALE" -eq 1 ]; then
     if command -v tailscale >/dev/null 2>&1; then
-        tailscale serve --bg --https=443 http://127.0.0.1:8787
+        OUT="$(tailscale serve --bg --https=443 http://127.0.0.1:8787 2>&1 || true)"
+        if echo "$OUT" | grep -qiE "access denied|serve config denied|not enabled"; then
+            if sudo -n true 2>/dev/null; then
+                echo "tailscale serve needs root/operator; using sudo -n"
+                sudo -n tailscale serve --bg --https=443 http://127.0.0.1:8787 || true
+            else
+                echo "$OUT"
+                echo "Run: sudo tailscale serve --bg --https=443 http://127.0.0.1:8787"
+                echo "  (or once: sudo tailscale set --operator=\$USER)"
+            fi
+        elif [ -n "$OUT" ]; then
+            echo "$OUT"
+        fi
+        if ! tailscale serve status 2>/dev/null | grep -q "https://"; then
+            echo "Tailscale Serve is not active yet: enable Serve + HTTPS certificates in the tailnet admin console,"
+            echo "  then rerun with --tailscale (or run the sudo command above)."
+        fi
     else
         echo "tailscale not found in PATH; skipping serve setup" >&2
     fi

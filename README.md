@@ -86,6 +86,9 @@ tailscale serve --bg --https=443 http://127.0.0.1:8787
 # UI preview with sample multimodal messages (no server needed): /?demo=1
 ```
 
+Runbook (Tailscale Serve HTTPS setup, phone/desktop validation matrix,
+troubleshooting): [docs/runbook-web.md](docs/runbook-web.md).
+
 The SPA has toggle push-to-talk with mic/playback waveforms, chat transcript
 with audio/image/video content blocks, held-reply offer card, compact timings,
 settings (mic/speaker/volume/mute/echo-NS-AGC/PTT mode), PWA manifest/icons,

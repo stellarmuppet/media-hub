@@ -4,9 +4,13 @@ Status: **implemented through `sw-0jb.5` (2026-12-27)** — shared voice
 pipeline, hub web listener/WS subset, SPA/PWA shell, client audio engine/
 waveforms/PTT/cancel, and the multimodal attachment pipeline (local upload
 store, protocol metadata, SPA capture/upload/display) are live and
-desktop-validated; `.6` Opus-over-WS, `.7` deferred WebRTC spike, `.8`
-Tailscale/phone validation remain. Original plan/task-out (2026-12-26),
-fast-follow after M2 voice POC. User
+desktop-validated; `.8` runbook/helper/desktop validation are written and
+Tailscale Serve HTTPS is enabled (`https://muppet1.tail6888d4.ts.net/`; full
+PTT turn validated over HTTPS/WSS in desktop headless Chrome); phone/cellular
+validation is pending the Android phone coming online; `.6` Opus-over-WS and
+`.7` deferred WebRTC spike remain. Runbook: [runbook-web.md](runbook-web.md).
+Original plan/
+task-out (2026-12-26), fast-follow after M2 voice POC. User
 direction: the web app becomes the **primary interaction surface** going
 forward (Android Chrome on the phone, desktop Chrome at the desk), not a
 throwaway side quest; it must be planned around **multimodal expansion**

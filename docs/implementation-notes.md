@@ -952,3 +952,32 @@ services.
   physical-device selection/capture remains part of `sw-0jb.8` (phone was
   offline on the tailnet).
 
+---
+
+# Web surface runbook / Tailscale validation (`sw-0jb.8`, in progress 2026-12-27)
+
+Runbook: `docs/runbook-web.md`. Helper: `scripts/poc-voice-web.sh`
+(`--tailscale`, `--no-servers`, `--port`); tested to start GPU 0 Loom + hub
+serve, wait for `/healthz`, print local/`https://muppet1.tail6888d4.ts.net/`
+URLs, clean up on timeout/Ctrl-C, and fall back to `sudo -n tailscale serve`
+when plain Serve config is denied.
+
+- Tailscale Serve was enabled by the user; `sudo tailscale serve --bg
+  --https=443 http://127.0.0.1:8787` installed the tailnet-only proxy
+  (`tailscale serve status`: `https://muppet1.tail6888d4.ts.net (tailnet only)
+  |-- / proxy http://127.0.0.1:8787`). Plain CLI as `stella` returns
+  `Access denied: serve config denied` (use sudo or set operator once).
+  `curl -4 -fsS https://muppet1.tail6888d4.ts.net/healthz` →
+  `{"ok":true,"protocol":"mh.surface.v1","service":"media-hub","surface_id":"web","version":"0.1.0"}`.
+- Full desktop headless Chrome PTT turn over HTTPS/WSS through Tailscale
+  Serve (fake mic): transcript "Mm-hmm. Oh, yeah, yeah. He was."; companion
+  reply; ASR 86 ms, Chat 1.75 s, TTS 279 ms, First audio 2.12 s, Synth
+  4.20 s, Play 8.16 s, Cost $0.0001; 8.16 s audio clip; mic/playback waveforms
+  animated; typed cancel → idle; 0 browser errors.
+- Desktop validation matrix and existing GPU0 metrics are in
+  `docs/runbook-web.md`. Android Chrome phone over tailnet Wi-Fi/cellular is
+  still pending human: `oneplus-11-5g` was `offline, last seen 2d ago` in
+  `tailscale status`; iOS Safari smoke remains a manual check. The helper
+  and services may be left running for that phone test (GPU 0 media only, no
+  `gpu-lock`).
+
