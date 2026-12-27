@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Start ONE local loom-serve for the voice POC spike:
-#   Granite Speech ASR + Qwen3-TTS 1.7B CustomVoice on GPU 1, port 18084.
+#   Granite Speech ASR + Qwen3-TTS 1.7B CustomVoice on GPU 0 (display/media
+#   card, `amdgpu://0`), port 18084. GPU 1 (`amdgpu://1`) is reserved for the
+#   primary LLM (Qwen4).
 #
-# Manual/demo serving does not use tools/gpu-lock (that lock is only for
-# automation agents so they don't step on each other). Automation that needs
-# the exclusive lock can wrap this script itself:
-#   tools/gpu-lock run --owner <agent> --bead <id> --mode functional -- \
-#       sources/media-hub/scripts/poc-voice-servers.sh
+# Media models run on GPU 0 (display card) alongside the desktop and do not
+# take tools/gpu-lock (that lock is for the primary LLM on GPU 1, `amdgpu://1`).
 #
 # Ctrl-C stops the server. Logs and generated deployment documents live in
 # <workspace>/.tmp/poc-voice/.
@@ -75,9 +74,9 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "starting one loom-serve on 127.0.0.1:$PORT (Granite ASR + Qwen3-TTS CustomVoice)"
+echo "starting one loom-serve on GPU 0 (amdgpu://0, display/media card) at 127.0.0.1:$PORT (Granite ASR + Qwen3-TTS CustomVoice)"
 echo "  log: $LOG_DIR/serve.log"
-"$BIN/loom-serve" --device=amdgpu://1 --pool_backing=elastic --memory_bytes=12gib \
+"$BIN/loom-serve" --device=amdgpu://0 --pool_backing=elastic --memory_bytes=12gib \
     --workers=8 \
     --model="$LOG_DIR/deploy-granite.json" \
     --model="$LOG_DIR/deploy-tts.json" \

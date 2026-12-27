@@ -49,7 +49,7 @@ media-hub audio content status
 M2 model plane + voice POC spike (2026-12-26):
 
 ```sh
-# terminal 1: one loom-serve on GPU 1 with Granite ASR + Qwen3-TTS (manual use; no gpu-lock)
+# terminal 1: one loom-serve on GPU 0 (display/media card) with Granite ASR + Qwen3-TTS (no gpu-lock)
 sources/media-hub/scripts/poc-voice-servers.sh
 # terminal 2: audio plane + RPC daemon (PipeWire or simulated)
 CARGO_TARGET_DIR=/home/stella/media-hub-ws/build/media-hub cargo build

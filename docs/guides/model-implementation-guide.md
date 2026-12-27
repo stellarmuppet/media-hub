@@ -21,7 +21,7 @@ design decisions disagree, the design docs win — and you update this guide.
 | Loom model/serving contract | `sources/hrx-system/loom/docs/src/serving/model-documents.md`, `model-programs.md` (§"Stream speech with independent requests", §"Recognize continuing audio"), `http-profiles.md` (§"Audio transcription"), `workflows/fetch-and-serve.md`, `workflows/live-model-development.md`, `workflows/observe-model-server.md` |
 | Loom authoring rules | `sources/hrx-library/docs/model-authoring.md`, `component-authoring.md`, `CONTRIBUTING.md`; `sources/hrx-system/loom/AGENTS.md`, `loom/docs/src/guide/*` |
 | Audio service references | `sources/hrx-system/loom/src/loom/serve/service/recognition/{README.md,model.h}`, `…/speech/{README.md,model.h}`; fixtures `loom/src/loom/serve/fixture/{recognition,speech,decision}`; `sources/hrx-library/model/{moonshine-ai/moonshine-streaming-tiny,kyutai/pocket-tts}/{OVERVIEW.md,model.json,README.md}` |
-| Workspace policy | `AGENTS.md` (archive, GPU 1, beads, upstream permission), `skills/add-repository/SKILL.md` |
+| Workspace policy | `AGENTS.md` (archive, GPU allocation, beads, upstream permission), `skills/add-repository/SKILL.md` |
 
 ## 2. Scope and target for v0
 
@@ -37,7 +37,7 @@ design decisions disagree, the design docs win — and you update this guide.
   (design §3.5, D13) or upstream continuing/realtime transport can host the
   same package later.
 - **Targets (D14): both gfx11 and x86-64 CPU.** The port MUST compile and pass
-  correctness on **gfx11 (W7900, `amdgpu://1`, compile
+  correctness on **gfx11 (W7900 media card, `amdgpu://0`, compile
   `--target=amdgpu:gfx11-generic`) AND x86-64 CPU (`--device=task`,
   `--pool_backing=fixed`, compile `--target=x86:avx2`; scalar baseline
   `x86:scalar`)** unless a specific infeasibility is documented and approved
@@ -61,29 +61,41 @@ design decisions disagree, the design docs win — and you update this guide.
 
 ## 3. Hardware, workspace, and access rules
 
-- **Compute device:** GPU 1 = Radeon PRO W7900, `amdgpu://1` / `rdna://1` /
-  PCI `0000:4c:00.0`, target string `amdgpu:gfx11-generic`. GPU 0
-  (`0000:23:00.0`) is the display card — MUST NOT be used for compute.
-  Verify via `~/workspace/gpus.md`; read `sw-agent motd` before GPU work and
-  check running processes/VRAM.
-- **Exclusive access:** benchmarks and sweeps MUST run on an idle GPU. Do not
-  run microbenchmarks or benchmark sweeps while a `loom-serve` or other GPU
-  work is loaded — results are invalid. Extended porting/optimization likely
-  needs the machine to yourself: ask the human before stopping/contending with
-  live serving. Do not re-enable `loom-serve-live.service` from this workspace.
-- **GPU 1 lock (media-hub-ws, mandatory for agents):** wrap every functional
-  or performance activity that uses GPU 1 (`amdgpu://1`) in
+- **Device allocation (2026-12-27, user):**
+  - **GPU 1** (`amdgpu://1` / `rdna://1`, PCI `0000:4c:00.0`, DRM `card0`;
+    "Card1") is the primary compute card, dedicated to the **primary LLM
+    (Qwen4)**. LLM ports/serving use `--device=amdgpu://1`, constrained to that
+    card, under `gpu-lock`.
+  - **GPU 0** (`amdgpu://0` / `rdna://0`, PCI `0000:23:00.0`, DRM `card1`;
+    "Card0"/display card) hosts the desktop and **media models** (ASR, TTS,
+    speech, etc.). **Media model ports, tests, and serving target
+    `--device=amdgpu://0`** and do **not** take `gpu-lock`; never run media
+    workloads on GPU 1. Target string is still `amdgpu:gfx11-generic`.
+  - Numbering trap: the Loom/amdgpu index and the Linux DRM card index are
+    reversed on this host. Verify via `tools/gpu-lock status` and
+    `~/workspace/gpus.md`; read/ack `sw-agent motd` before GPU work and check
+    running processes/VRAM.
+- **Exclusive access:** media models share GPU 0 with the desktop, so treat
+  GPU 0 timings as display-noisy and avoid running multiple media GPU servers
+  or benchmark sweeps at once on the same card. Do not run microbenchmarks
+  while a model server or other GPU work is loaded — results are invalid.
+  Extended porting/optimization likely needs the machine to yourself: ask the
+  human before stopping/contending with live serving. Do not re-enable
+  `loom-serve-live.service` from this workspace.
+- **GPU 1 lock (primary LLM only):** wrap every functional or performance
+  activity that uses **GPU 1** (`amdgpu://1`, the primary LLM card) in
   `tools/gpu-lock run --owner <agent> --bead <id> --mode functional|benchmark -- <CMD...>`
   (on `PATH` as `gpu-lock`; see `/home/stella/media-hub-ws/docs/gpu-lock.md`).
   Wrap the entire GPU lifecycle (server start + wait ready + tests/bench +
   cleanup) in one invocation; the lock is a kernel `flock` inherited by the
   wrapped process and releases automatically on exit, crash, or `kill -9`
   (no manual unlock). `gpu-lock status` / `preflight` show holder, GPU 1
-  VRAM/busy, and other Loom GPU processes; `--mode benchmark` refuses a busy
-  GPU 1 unless `--allow-busy`. CPU-only `--device=task` work, compiles, and
-  docs do not take the GPU lock; keep CPU work outside so agents can overlap.
-  Read/ack `sw-agent motd` before GPU work. Never bypass the lock or use GPU 0
-  for compute.
+  VRAM/busy, GPU 0 display/media state, and Loom processes; `--mode benchmark`
+  refuses a busy GPU 1 unless `--allow-busy`. **Media work on GPU 0 does not
+  use `gpu-lock`** and is ignored by GPU 1 preflight when it explicitly passes
+  `--device=amdgpu://0`. CPU-only `--device=task` work, compiles, and docs do
+  not take the GPU lock; keep CPU work outside so agents can overlap. Never
+  bypass the lock or point it elsewhere.
 - **Board limits:** keep whatever power cap and kernel parameters are in effect
   on the dev host (the qwen port ran under an intentional 204 W per-card cap,
   `amdgpu.gttsize=92160 ttm.pages_limit=23592960`, `amdgpu.runpm=0`) and
@@ -347,7 +359,7 @@ The qwen lesson: "test exact expected values and guard rows, not just runs".
    feasible); control roots compile for `vm:core`; card imports cleanly;
    compile reports show **0 warnings / 0 errors** for both targets. Inspect
    compile reports (VGPR/SGPR/occupancy/code size) before/after changes.
-2. **Kernel unit suite (both targets):** run the suite on `amdgpu://1` **and**
+2. **Kernel unit suite (both targets):** run the suite on `amdgpu://0` **and**
    `--device=task`. `check.case` tests per kernel group:
    exact numerics (`check.expect.bitwise`) against reference/oracle, fused vs
    sequential bitwise equality, differential tests vs original kernels,
@@ -362,7 +374,7 @@ The qwen lesson: "test exact expected values and guard rows, not just runs".
    median/p50 before/after; verify no occupancy regression; don't benchmark
    while any server is resident.
 4. **Full model on a test server (GPU and CPU):** serve `model.json
-   --preset=…` with `amdgpu://1`, record warmup time (disk-bound; minutes are
+   --preset=…` with `amdgpu://0`, record warmup time (disk-bound; minutes are
    normal for big host banks), check `/v1/status` (`registration: ready`,
    `parameters.primary.phase: ready`, `host_bytes`/`reserved_bytes`/pool
    committed+peak). Run a stdlib-only `smoke_*.py` (correct outputs on known
@@ -401,12 +413,12 @@ loom-compile <module> --target=amdgpu:gfx11-generic --root=@<kernel> \
 loom-compile <module> --target=x86:avx2 --root=@<kernel> \
   --config=... --compile-report=summary --compile-report-output=report-cpu.json
 # kernel unit suite (links sources -> ignored bytecode libs; one GPU process at a time)
-python3 test/run_loom_unit.py --device=amdgpu://1
+python3 test/run_loom_unit.py --device=amdgpu://0
 python3 test/run_loom_unit.py --device=task          # CPU target (same tests)
 # isolated kernel benchmark
-loom-benchmark --device=amdgpu://1 --measure=dispatch_complete --benchmark=@<bench> --batch-size=32 --max-batches=50
+loom-benchmark --device=amdgpu://0 --measure=dispatch_complete --benchmark=@<bench> --batch-size=32 --max-batches=50
 # test server
-loom-serve --device=amdgpu://1 --pool_backing=elastic --memory_bytes=<N>gib \
+loom-serve --device=amdgpu://0 --pool_backing=elastic --memory_bytes=<N>gib \
   --model=model.json --preset=<preset> --listen=127.0.0.1:18080
 # live checks
 python3 test/smoke_<kind>.py --url http://127.0.0.1:18080
@@ -426,10 +438,11 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
 
 - No benchmark while the GPU is loaded (server, training, another agent);
   confirm machine availability with the human; restore caps/settings after
-  tests. Agents MUST hold the workspace GPU 1 lock for the whole benchmark
-  lifecycle (`gpu-lock run --owner <agent> --bead <id> --mode benchmark -- ...`;
-  see §3 and `/home/stella/media-hub-ws/docs/gpu-lock.md`) and record the
-  clean preflight/lock usage in the validation record.
+  tests. Media benchmarks run on GPU 0 (`amdgpu://0`, display card) without
+  `gpu-lock` (note desktop/display timing noise); primary-LLM benchmarks on
+  GPU 1 use `gpu-lock --mode benchmark` (see §3 and
+  `/home/stella/media-hub-ws/docs/gpu-lock.md`). Record device, lock usage (if
+  any), and preflight/caveats in the validation record.
 - Always report: hardware (W7900, 2 cards, 204 W cap if active), checkout
   commits (model + hrx-system), pool size/backing, preset capacities, warmup
   state, client-side vs server telemetry timing (~10% apart in qwen; use
@@ -527,7 +540,7 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
 - [ ] Compile reports 0 warnings/errors for **both** `amdgpu:gfx11-generic`
       and x86-64 CPU (`x86:avx2`, scalar baseline where feasible; control
       roots for `vm:core`); unit suite passes (exact/boundary/guard/
-      differential) on `amdgpu://1` **and** `--device=task`;
+      differential) on `amdgpu://0` **and** `--device=task`;
       `--sanitizer=access` on changed suites.
 - [ ] Architecture-specific paths isolated behind templates/profiles; CPU or
       portable reference path present and tested; any infeasibility documented
@@ -584,7 +597,7 @@ instead: `python dev.py setup --sdk`; `bazelisk build //model/...:source
 ```markdown
 ### <YYYY-MM-DD>, model @ <sha>, hrx-system @ <sha>, <device/pool/limits>
 - targets: amdgpu:gfx11-generic OK (<N> kernels, 0 warn/err); x86:avx2 OK; control roots vm:core OK
-- unit: <N> check.case checks pass on amdgpu://1 and task; sanitizer: <suites>
+- unit: <N> check.case checks pass on amdgpu://0 and task; sanitizer: <suites>
 - server: registration=ready, parameters=ready; host_bytes=…; reserved=…;
   pool committed/peak=…; warmup=…
 - smoke/boundary: <commands> pass; <cases>

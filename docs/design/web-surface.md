@@ -139,8 +139,9 @@ u64 start_frame (cumulative frames at 48 kHz timeline) · payload
 4. If Serve/MagicDNS HTTPS is not enabled in the tailnet admin console, walk
    through enabling HTTPS/cert issuance then; fallback is `tailscale cert` +
    rustls in the hub or a trusted local cert (more friction).
-5. Manual/demo serving does not use `tools/gpu-lock`; automation agents wrap
-   model servers themselves.
+5. Media model serving runs on GPU 0 (`amdgpu://0`, display/media card) and
+   does not use `tools/gpu-lock`; the primary LLM (Qwen4) is dedicated to
+   GPU 1 (`amdgpu://1`) under `gpu-lock`.
 
 ## Task map (`sw-0jb`)
 

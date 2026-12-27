@@ -17,7 +17,9 @@ are [ADR-0001..0007](adr/README.md).
 
 Locked / decided for v0:
 
-- Hardware baseline: **W7900 48 GB** (this host, GPU 1 `amdgpu://1`);
+- Hardware baseline: **W7900 48 GB** (this host; media models now on GPU 0
+  `amdgpu://0` display card, primary LLM on GPU 1 `amdgpu://1`; see GPU
+  allocation note below);
   one `loom-serve` hosts all roles (chat, TTS, ASR, decision, signal).
   Smaller machine (RX 9070/Vulkan) deferred.
 - **D1:** Rust Cargo workspace, single `media-hub` binary (`serve` + RPC CLI);
@@ -206,9 +208,10 @@ Locked / decided for v0:
   [`docs/goals/qwen3-tts-port.md`](../goals/qwen3-tts-port.md). Follow-up
   beads for Kokoro-82M/Chatterbox/etc. TTS candidates and 0.6B variant still
   to be filed; final companion voice selection remains human-open.
-- **Voice POC serving notes (2026-12-26, user):** manual/demo serving does
-  not use `tools/gpu-lock` (that lock is only for automation agents;
-  `scripts/poc-voice-servers.sh` runs a single `loom-serve` on :18084 hosting
+- **Voice POC serving notes (2026-12-26, user; GPU 0 since 2026-12-27):**
+  manual/demo serving does not use `tools/gpu-lock`; media serving runs on
+  GPU 0 (`amdgpu://0`, display/media card).
+  `scripts/poc-voice-servers.sh` runs a single `loom-serve` on GPU 0 at :18084 hosting
   Granite ASR + Qwen3-TTS CustomVoice via deployment documents referencing the
   cards with presets `default`/`custom`; agents wrap the script themselves).
   `talk` streams aligned PCM16 chunks into `audio.append_pcm` (persistent
@@ -248,14 +251,24 @@ Locked / decided for v0:
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
 
-**GPU 1 lock (2026-12-25):** `tools/gpu-lock` + `docs/gpu-lock.md` (root
-repo) serialize all agent GPU functional/perf work via kernel `flock` held by
-the wrapped command (`gpu-lock run --owner <agent> --bead <id> --mode
-functional|benchmark -- CMD...`; auto-releases on exit/crash/kill -9; no
-manual unlock). `gpu-lock status`/`preflight`; benchmark mode requires idle
-GPU 1 (refuses busy unless `--allow-busy`); CPU-only `--device=task` work does
-not lock. Announced in workspace MOTD/AGENTS and model-implementation guide
-§3/§8; wrap the whole server+test lifecycle and use unique ports.
+**GPU allocation + GPU 1 lock (updated 2026-12-27, user):**
+- **GPU 1** (`amdgpu://1` / `rdna://1`, PCI `0000:4c:00.0`, DRM `card0`,
+  "Card1") is the primary compute card and is dedicated to the **primary LLM
+  (Qwen4)**, constrained to that card; agent LLM development/benchmarks wrap
+  the whole functional/perf lifecycle in `tools/gpu-lock run --owner <agent>
+  --bead <id> --mode functional|benchmark -- ...` (kernel `flock` on
+  `.locks/gpu1.lock`, auto-releases on exit/crash/kill -9; benchmark mode
+  requires idle GPU 1 unless `--allow-busy`).
+- **GPU 0** (`amdgpu://0` / `rdna://0`, PCI `0000:23:00.0`, DRM `card1`,
+  "Card0"/display card) hosts the desktop and **media models** (ASR, TTS,
+  speech, etc.) alongside it; media workloads use `--device=amdgpu://0` and do
+  **not** use `gpu-lock`. `gpu-lock` preflight ignores explicit GPU 0 media
+  processes and reports `gpu0` display/media state separately. Numbering trap:
+  Loom/amdgpu index and DRM card index are reversed on this host.
+- Announced in workspace MOTD/AGENTS and model-implementation guide §3/§8;
+  media POC script now targets GPU 0; wrap whole lifecycles and use unique
+  ports. Historical media numbers below were measured on GPU 1 before the
+  split (same W7900 model card).
 
 **Tooling/assets:** system `pipewire-devel` 1.6.12 installed 2026-12-25 for
 the M1 PipeWire backend (headers/pkg-config for bindgen); audio test tones/
@@ -290,8 +303,8 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    phone/desktop validation; `sw-0jb.5` attachments, `.6` Opus-over-WS,
    `.7` deferred WebRTC spike follow.
 1. **M2 (`sw-fr2.3`) in progress — try the voice POC** (`sw-fr2.3.1`):
-   `scripts/poc-voice-servers.sh` (one `loom-serve` on :18084 with Granite ASR
-   + Qwen3-TTS; manual serving, no `gpu-lock` needed),
+   `scripts/poc-voice-servers.sh` (one `loom-serve` on GPU 0 `amdgpu://0` at
+   :18084 with Granite ASR + Qwen3-TTS; media card, no `gpu-lock`),
    `media-hub --config examples/poc-voice.toml serve`, then
    `media-hub --config examples/poc-voice.toml talk` (Space/Enter PTT, Esc
    cancel, q quit) or `--json talk --once-text "..."`. Chat uses OpenCode with

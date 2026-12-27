@@ -544,3 +544,15 @@ needed (not needed for this spike).
   multipart/opencode; Loom GPU servers validated manually above).
 - TTS voice selection remains open; audition TUI is `sw-tts-nlt.3`. TTS
   optimization pass `.2.4` remains deferred P2.
+
+### GPU allocation change (2026-12-27, user)
+
+- Primary LLM (Qwen4) is dedicated to GPU 1 (`amdgpu://1` / `rdna://1`, PCI
+  `0000:4c:00.0`, DRM `card0`) and runs constrained to that card; agent LLM
+  development/benchmarks use `tools/gpu-lock`.
+- Media models (ASR, TTS, speech, etc.) now run on GPU 0 (`amdgpu://0` /
+  `rdna://0`, PCI `0000:23:00.0`, DRM `card1`, display card) alongside the
+  desktop and do not take `gpu-lock`. `scripts/poc-voice-servers.sh` now
+  serves Granite + Qwen3-TTS with `--device=amdgpu://0`. Media timing on the
+  display card has desktop noise. All M1/M2 measurements above were recorded
+  on GPU 1 before this split (same W7900 model card).

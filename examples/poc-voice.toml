@@ -4,9 +4,10 @@
 #   media-hub --config examples/poc-voice.toml serve      # audio plane + RPC
 #   media-hub --config examples/poc-voice.toml talk       # PTT TUI
 #
-# One loom-serve on :18084 hosts both Granite ASR and Qwen3-TTS CustomVoice;
-# start it with scripts/poc-voice-servers.sh (manual/demo serving, no
-# gpu-lock required). Chat uses an OpenCode session with an OpenRouter model;
+# One loom-serve on GPU 0 (amdgpu://0, display/media card) at :18084 hosts both
+# Granite ASR and Qwen3-TTS CustomVoice; start it with
+# scripts/poc-voice-servers.sh (media card; no gpu-lock; GPU 1 is for the
+# primary LLM). Chat uses an OpenCode session with an OpenRouter model;
 # the companion persona is <chat workspace>/AGENTS.md (created on first run
 # if absent).
 
