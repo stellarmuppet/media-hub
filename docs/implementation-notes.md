@@ -954,7 +954,7 @@ services.
 
 ---
 
-# Web surface runbook / Tailscale validation (`sw-0jb.8`, in progress 2026-12-27)
+# Web surface runbook / Tailscale validation (`sw-0jb.8`, closed 2026-12-27)
 
 Runbook: `docs/runbook-web.md`. Helper: `scripts/poc-voice-web.sh`
 (`--tailscale`, `--no-servers`, `--port`); tested to start GPU 0 Loom + hub
@@ -974,10 +974,15 @@ when plain Serve config is denied.
   reply; ASR 86 ms, Chat 1.75 s, TTS 279 ms, First audio 2.12 s, Synth
   4.20 s, Play 8.16 s, Cost $0.0001; 8.16 s audio clip; mic/playback waveforms
   animated; typed cancel → idle; 0 browser errors.
+- **User validation (2026-12-27):** the user confirmed the web surface works
+  out of the box on both desktop and mobile, direct in the browser and
+  installed as a standalone PWA (via `https://muppet1.tail6888d4.ts.net/`).
+  Phone/cellular-specific timings were not separately recorded. The user
+  noted occasional glitchy TTS / slight mispronunciations and is deferring
+  them; this is recorded as a TTS model/voice quality follow-up (existing
+  voice audition TUI `sw-tts-nlt.3` and future TTS provider/voice tuning),
+  not an app transport/UI bug. iOS Safari remains a manual smoke check.
 - Desktop validation matrix and existing GPU0 metrics are in
-  `docs/runbook-web.md`. Android Chrome phone over tailnet Wi-Fi/cellular is
-  still pending human: `oneplus-11-5g` was `offline, last seen 2d ago` in
-  `tailscale status`; iOS Safari smoke remains a manual check. The helper
-  and services may be left running for that phone test (GPU 0 media only, no
-  `gpu-lock`).
+  `docs/runbook-web.md`. The helper/services may be left running for use
+  (GPU 0 media only, no `gpu-lock`; GPU 1 untouched).
 

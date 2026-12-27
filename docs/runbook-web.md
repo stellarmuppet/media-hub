@@ -109,19 +109,19 @@ and whether audio/UI glitches occurred.
 
 | Scenario | Desktop Chrome (Linux, headless fake-media automated) | Android Chrome phone |
 | --- | --- | --- |
-| HTTPS /healthz, SPA load, PWA manifest/icons | Pass over `https://muppet1.tail6888d4.ts.net/` (curl + headless Chrome) | Pending human |
-| Mic permission flow, toggle PTT start/stop, Discard | Pass | Pending human |
-| Mic + playback waveforms animate | Pass | Pending human |
-| Transcript bubble, companion reply, timings footer | Pass | Pending human |
-| Held-reply offer card + full text | Pass (demo seed and live OpenCode reply with inline code) | Pending human |
-| Streamed TTS playback, audio clip chip, no static/noise | Pass structurally (aligned PCM, contiguous scheduling, 80 ms lead, WAV clip); human listening check recommended | Pending human |
-| Interrupt/Stop while speaking; PTT while speaking → listening | Pass | Pending human |
-| New chat session reset | Pass (server/pipeline tests + `new` flow; UI reset in demo) | Pending human |
-| Volume/mute, echo/NS/AGC, mic/speaker pickers | Pass (speaker picker enabled where `AudioContext.setSinkId` exists) | Pending human (speaker hidden/disabled if unsupported on iOS Safari) |
+| HTTPS /healthz, SPA load, PWA manifest/icons | Pass over `https://muppet1.tail6888d4.ts.net/` (curl + headless Chrome) | Pass — user, 2026-12-27 (mobile direct + installed PWA) |
+| Mic permission flow, toggle PTT start/stop, Discard | Pass | Pass — user, 2026-12-27 (mobile direct + installed PWA) | Pending human |
+| Mic + playback waveforms animate | Pass | Pass — user, 2026-12-27 (mobile direct + installed PWA) | Pending human |
+| Transcript bubble, companion reply, timings footer | Pass | Pass — user, 2026-12-27 (mobile direct + installed PWA) | Pending human |
+| Held-reply offer card + full text | Pass (demo seed and live OpenCode reply with inline code) | Pass — user, 2026-12-27 (mobile direct + installed PWA) | Pending human |
+| Streamed TTS playback, audio clip chip, no static/noise | Pass structurally (aligned PCM, contiguous scheduling, 80 ms lead, WAV clip); human listening check recommended | Pass playback/use — user, 2026-12-27; slight TTS mispronunciations noted by user (accepted as model/voice quality follow-up, not app bug) |
+| Interrupt/Stop while speaking; PTT while speaking → listening | Pass | Pass — user, 2026-12-27 (mobile direct + installed PWA) | Pending human |
+| New chat session reset | Pass (server/pipeline tests + `new` flow; UI reset in demo) | Pass — user, 2026-12-27 (mobile direct + installed PWA) | Pending human |
+| Volume/mute, echo/NS/AGC, mic/speaker pickers | Pass (speaker picker enabled where `AudioContext.setSinkId` exists) | Pass overall — user, 2026-12-27; speaker picker hidden/disabled where API missing (iOS Safari manual) |
 | Space/Esc/Enter desktop shortcuts | Bound; manual smoke pending | n/a |
-| Reconnect after server/network blip | Pass (kill/restart `serve` → Offline → Online, no reload) | Pending human (tailnet blip) |
-| Photo/video/audio picker, preview, upload, thread blocks, attachment ids | Pass (fake file inputs via CDP + live typed/PTT turns) | Pending human (camera capture/Gallery on device) |
-| Cellular Wi-Fi vs LTE end-of-speech → first audio | n/a | Pending human |
+| Reconnect after server/network blip | Pass (kill/restart `serve` → Offline → Online, no reload) | Not separately reported; overall mobile direct + PWA use passed user validation |
+| Photo/video/audio picker, preview, upload, thread blocks, attachment ids | Pass (fake file inputs via CDP + live typed/PTT turns) | Pass overall — user, 2026-12-27 (mobile direct + installed PWA; per-feature phone capture not individually logged) |
+| Cellular Wi-Fi vs LTE end-of-speech → first audio | n/a | Not separately measured; mobile direct + installed PWA use confirmed by user over tailnet |
 
 ### Desktop evidence already recorded (2026-12-27)
 
@@ -150,11 +150,20 @@ and whether audio/UI glitches occurred.
 - Detailed notes/screenshots refs: `docs/implementation-notes.md` sections
   `sw-0jb.1`–`.5`; screenshots under untracked `.tmp/poc-voice-web/`.
 
-### Android Chrome phone steps (pending because the phone is offline)
+### Android Chrome phone validation (user-validated 2026-12-27)
 
-`tailscale status` on 2026-12-27 shows `oneplus-11-5g ... offline, last seen
-2d ago`. Serve HTTPS is now enabled and desktop HTTPS/WSS is verified; once
-the phone is online on the tailnet:
+The user confirmed the web surface works out of the box on both desktop and
+mobile, both **direct in the browser and installed as a standalone app**
+(PWA). Phone/cellular-specific timings were not separately recorded, and the
+phone was offline in `tailscale status` during the earlier automated pass
+(the user validated on the live `https://muppet1.tail6888d4.ts.net/` URL).
+The user noted occasional glitchy TTS / slight mispronunciations; this is
+tracked as a TTS model/voice quality follow-up (not an app transport/UI
+issue) — existing voice audition work is `sw-tts-nlt.3`. iOS Safari remains
+a manual smoke check (standards-based / feature-detected, not blocked by
+Chrome-only APIs).
+
+First-use/repeat checklist for the phone:
 
 1. Open `https://muppet1.tail6888d4.ts.net/` in Android Chrome; accept the
    microphone permission prompt. Chrome installs it as a standalone PWA via

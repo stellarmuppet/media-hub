@@ -237,7 +237,7 @@ Locked / decided for v0:
   optimization, `.8` media-hub chat/web integration. Vision projector deferred;
   multi-GPU/TP out of scope. Ready for a standalone porting agent.
 - **Web surface = primary interface (2026-12-26, user; epic `sw-0jb`):**
-  **`.1`–`.5` landed 2026-12-27** (shared `media-hub-voice` pipeline; hub
+  **`.1`–`.5` and `.8` landed/closed 2026-12-27** (shared `media-hub-voice` pipeline; hub
   `crates/web` listener + embedded SPA/PWA + `/ws mh.surface.v1` subset;
   mobile-first multimodal UI; Web Audio/AudioWorklet engine with PTT,
   80 ms-lead TTS playback, waveforms, cancel/interrupt, controls, reconnect;
@@ -251,18 +251,18 @@ Locked / decided for v0:
   reconnect; zero browser errors; photo+video+audio upload with pending
   chips and rich user bubble + PTT attachment turn). Live WS client PTT turn
   against Granite+OpenCode+Qwen3-TTS passed. Attachment bytes are stored and
-  referenced but not yet forwarded to chat/vision models. **`.8` in
-  progress:** runbook `docs/runbook-web.md` + `scripts/poc-voice-web.sh`
-  helper tested (starts GPU0 Loom + hub, prints
-  `https://muppet1.tail6888d4.ts.net/`, cleans up); desktop validation matrix
-  recorded. Tailscale Serve HTTPS is enabled
-  (`sudo tailscale serve --bg --https=443 http://127.0.0.1:8787`; status shows
-  tailnet-only proxy) and desktop headless Chrome completed a full PTT turn
-  over `https://muppet1.tail6888d4.ts.net/` (ASR 86 ms / Chat 1.75 s / TTS
-  279 ms / first audio 2.12 s / 8.16 s audio clip; 0 errors) plus curl
-  `/healthz`. Android phone `oneplus-11-5g` is still offline in `tailscale
-  status`, so phone/cellular validation is pending human. Next: `.6`
-  Opus-over-WS, `.8` phone validation with the device online, `.7` deferred
+  referenced but not yet forwarded to chat/vision models. **`.8` closed:**
+  runbook `docs/runbook-web.md` + `scripts/poc-voice-web.sh` helper tested
+  (starts GPU0 Loom + hub, prints `https://muppet1.tail6888d4.ts.net/`,
+  cleans up); Tailscale Serve HTTPS enabled (`sudo tailscale serve --bg
+  --https=443 http://127.0.0.1:8787`, tailnet-only proxy); desktop headless
+  Chrome completed a full PTT turn over HTTPS/WSS (ASR 86 ms / Chat 1.75 s /
+  TTS 279 ms / first audio 2.12 s / 8.16 s audio clip; 0 errors); **user
+  validated out of the box on desktop and mobile, direct and installed as a
+  standalone PWA** (phone/cellular-specific timings not separately logged).
+  User-noted occasional glitchy TTS / slight mispronunciations deferred as
+  TTS model/voice quality follow-up (`sw-tts-nlt.3`), not app transport/UI.
+  iOS Safari manual smoke remains. Next: `.6` Opus-over-WS; `.7` deferred
   WebRTC spike. Single-page web app on Android Chrome (primary) +
   desktop Chrome (testing/desk), iOS Safari standards-compatible; integrated
   into `media-hub serve` (`[web]` config, new `crates/web`) and sharing the
@@ -354,17 +354,18 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
    `.1` shared voice pipeline, `.2` hub listener/WS subset, `.3` SPA/PWA
    shell, `.4` audio engine/waveforms/controls/PTT·cancel, `.5` multimodal
    attachment pipeline are **closed 2026-12-27** (media-hub commits
-   `8846d9d`, `8e78c95`, `ab9bdb5`, `3c1ac86`, `bee36ce`; live
-   validation in `docs/implementation-notes.md`). `.8` runbook
+   `8846d9d`, `8e78c95`, `ab9bdb5`, `3c1ac86`, `bee36ce`, `f088e19`; live
+   validation in `docs/implementation-notes.md`). `.8` **closed**: runbook
    `docs/runbook-web.md` + helper tested; Tailscale Serve HTTPS enabled
    (`sudo tailscale serve --bg --https=443 http://127.0.0.1:8787`, tailnet-only
-   proxy) and full desktop PTT over `https://muppet1.tail6888d4.ts.net/`
-   passed (WSS/HTTPS, 0 browser errors); desktop matrix complete. Phone/
-   cellular validation pending human with Android Chrome online (phone was
-   offline in `tailscale status`). Next codec: `.6` Opus-over-WS; `.7`
-   deferred WebRTC spike stays P3. `scripts/poc-voice-web.sh [--tailscale]`
-   starts GPU 0 Loom + hub serve and prints local/Tailscale URLs (manual use,
-   no `gpu-lock`).
+   proxy); full desktop PTT over `https://muppet1.tail6888d4.ts.net/` passed
+   (WSS/HTTPS, 0 browser errors); **user validated desktop + mobile direct
+   and installed PWA**; phone/cellular-specific timings not separately
+   recorded. User-noted slight TTS mispronunciations recorded as TTS
+   model/voice quality follow-up (`sw-tts-nlt.3`), not app bug. Next codec:
+   `.6` Opus-over-WS; `.7` deferred WebRTC spike stays P3.
+   `scripts/poc-voice-web.sh [--tailscale]` starts GPU 0 Loom + hub serve and
+   prints local/Tailscale URLs (manual use, no `gpu-lock`).
 3. **M2 (`sw-fr2.3`) in progress — voice POC live** (`sw-fr2.3.1` closed):
    `scripts/poc-voice-servers.sh` (one `loom-serve` on GPU 0 `amdgpu://0` at
    :18084 with Granite ASR + Qwen3-TTS; media card, no `gpu-lock`),
@@ -441,9 +442,10 @@ interface):** plan `docs/design/web-surface.md`, runbook
 `docs/runbook-web.md`; `.1`–`.5` closed (pipeline, hub listener/WS, SPA/PWA
 shell, audio engine, multimodal attachment store/UI; live desktop headless
 Chrome PTT/cancel/reconnect + photo/video/audio upload validated); `.8`
-helper/desktop matrix + Tailscale Serve HTTPS/WSS PTT done, phone validation
-pending Android phone online; remaining `.6` Opus-over-WS, `.7` deferred
-WebRTC. **Qwen4 port epic `sw-3g9` (standalone agent ready):** repo
+closed (runbook/helper, Tailscale Serve HTTPS/WSS desktop pass, user
+validated desktop + mobile direct and installed PWA); remaining `.6`
+Opus-over-WS, `.7` deferred WebRTC; slight TTS mispronunciations deferred as
+TTS model/voice quality follow-up (`sw-tts-nlt.3`). **Qwen4 port epic `sw-3g9` (standalone agent ready):** repo
 `sources/qwen4-loom` `afe6d29` scaffold; checkpoints + preview artifact
 verified/archived read-only; goal `docs/goals/qwen4-port.md`; tasks `.1`
 foundation ready → `.2` FP8/host expert bank/MRU cache/PLE paging → `.3`

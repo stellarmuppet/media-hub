@@ -1,15 +1,17 @@
 # Web surface design note — primary phone/desktop interface (epic `sw-0jb`)
 
-Status: **implemented through `sw-0jb.5` (2026-12-27)** — shared voice
+Status: **implemented through `sw-0jb.8` (2026-12-27)** — shared voice
 pipeline, hub web listener/WS subset, SPA/PWA shell, client audio engine/
-waveforms/PTT/cancel, and the multimodal attachment pipeline (local upload
-store, protocol metadata, SPA capture/upload/display) are live and
-desktop-validated; `.8` runbook/helper/desktop validation are written and
-Tailscale Serve HTTPS is enabled (`https://muppet1.tail6888d4.ts.net/`; full
-PTT turn validated over HTTPS/WSS in desktop headless Chrome); phone/cellular
-validation is pending the Android phone coming online; `.6` Opus-over-WS and
-`.7` deferred WebRTC spike remain. Runbook: [runbook-web.md](runbook-web.md).
-Original plan/
+waveforms/PTT/cancel, multimodal attachment pipeline (local upload store,
+protocol metadata, SPA capture/upload/display), and the Tailscale Serve HTTPS
+runbook/validation are live. Desktop headless Chrome full PTT over HTTPS/WSS
+passed; the user validated the web surface out of the box on desktop and
+mobile, direct and installed as a standalone PWA, over
+`https://muppet1.tail6888d4.ts.net/` (phone/cellular-specific timings not
+separately recorded). User-noted slight TTS mispronunciations are deferred as
+TTS model/voice quality follow-up (`sw-tts-nlt.3`), not an app bug. `.6`
+Opus-over-WS and `.7` deferred WebRTC spike remain. Runbook:
+[runbook-web.md](runbook-web.md). Original plan/
 task-out (2026-12-26), fast-follow after M2 voice POC. User
 direction: the web app becomes the **primary interaction surface** going
 forward (Android Chrome on the phone, desktop Chrome at the desk), not a
