@@ -59,6 +59,11 @@ Locked / decided for v0:
   policy tuning, smaller-machine specs, v1 languages, media content tap.
 
 **Beads** (workspace `.beads/`, `programs/br/bin/br` / `sw-agent beads`):
+- **Epic `sw-3g9` — Qwen4-35B-A3B native-FP8 C++ Loom port (GPU 1 primary
+  LLM)** — `.1` foundation (ready), `.2` FP8/host bank/MRU expert cache/PLE
+  paging, `.3` forward core, `.4` text ABI 2/chat/reasoning/tools/card, `.5`
+  validation/benchmarks; follow-ups `.6` DFlash2/MTP, `.7` optimization, `.8`
+  media-hub chat/web integration. Goal prompt `docs/goals/qwen4-port.md`.
 
 - **Epic `sw-fr2` — media-hub v0 implementation (M0–M6)**, milestone beads:
   - `sw-fr2.1` M0 Foundations — **closed 2026-12-25** (Rust workspace in
@@ -219,6 +224,18 @@ Locked / decided for v0:
   (fixes newlines). Latest live single-server POC numbers: Granite 96.6 ms
   warm/first, TTS ttfa 271 ms / rtf 0.503, once-text chat 1003 ms /
   end-to-audio 1293 ms.
+- **Qwen4-35B-A3B primary LLM port (epic `sw-3g9`, started 2026-12-27):**
+  owned repo `sources/qwen4-loom` (`stellarmuppet/qwen4-loom` bootstrap
+  `afe6d29`) for the publisher's native FP8 checkpoint + host-paged expert
+  caching; text/chat Loom ABI 2, C++/loomcxx, dual gfx11 + x86-64 CPU, on
+  GPU 1 (`amdgpu://1`) single-card under `tools/gpu-lock`. Checkpoints
+  verified + archived read-only (Qwen/Qwen4-35B-A3B BF16 subset, Qwen/Qwen4-
+  35B-A3B-FP8, RadixArk/Qwen4-35B-A3B-Dflash2) plus archived preview package
+  artifact; goal prompt `docs/goals/qwen4-port.md`; task sequence `.1`
+  foundation, `.2` FP8/expert-cache/PLE motifs, `.3` forward core, `.4` text
+  service/card, `.5` validation gate; follow-ups `.6` DFlash2/MTP, `.7`
+  optimization, `.8` media-hub chat/web integration. Vision projector deferred;
+  multi-GPU/TP out of scope. Ready for a standalone porting agent.
 - **Web surface = primary interface (2026-12-26, user; epic `sw-0jb`):**
   next working phase. Single-page web app on Android Chrome (primary) +
   desktop Chrome (testing/desk), iOS Safari standards-compatible; integrated
@@ -250,6 +267,10 @@ Locked / decided for v0:
 - **`sw-4fe`** — model/dataset provenance and `/archive` workflow (open P2);
   align with porting agent checkpoint intake without editing its work.
 - `sw-dt8` — design bead, closed on acceptance.
+
+**Qwen4 standalone porting task (epic `sw-3g9`, ready now):** hand
+`sources/media-hub/docs/goals/qwen4-port.md` to a standalone agent; start
+`sw-3g9.1`; GPU 1 single-card under `gpu-lock`, media GPU 0 unchanged.
 
 **GPU allocation + GPU 1 lock (updated 2026-12-27, user):**
 - **GPU 1** (`amdgpu://1` / `rdna://1`, PCI `0000:4c:00.0`, DRM `card0`,
