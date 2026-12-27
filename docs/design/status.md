@@ -216,6 +216,20 @@ Locked / decided for v0:
   (fixes newlines). Latest live single-server POC numbers: Granite 96.6 ms
   warm/first, TTS ttfa 271 ms / rtf 0.503, once-text chat 1003 ms /
   end-to-audio 1293 ms.
+- **Web surface = primary interface (2026-12-26, user; epic `sw-0jb`):**
+  next working phase. Single-page web app on Android Chrome (primary) +
+  desktop Chrome (testing/desk), iOS Safari standards-compatible; integrated
+  into `media-hub serve` (`[web]` config, new `crates/web`) and sharing the
+  voice pipeline with `talk`, not a throwaway server. WS + PCM16 (24 kHz mono)
+  v0 over Tailscale Serve HTTPS (`127.0.0.1:8787` →
+  `https://muppet1.<tailnet>.ts.net/`); toggle PTT + cancel/stop/back, mic/
+  speaker/volume/echo controls, live mic/playback waveforms, chat transcript
+  with multimodal message model (photos/short video/short audio attachments),
+  PWA shell. Opus-over-WS codec upgrade planned before long (format=2 in
+  `mh.surface.v1`, no WebRTC); WebRTC only as deferred spike if cellular
+  jitter makes WS+Opus insufficient. Plan: `docs/design/web-surface.md`; tasks
+  `sw-0jb.1`–`.8` (pipeline, server, UI shell, audio engine, attachments,
+  Opus, WebRTC spike, validation).
 - **Voice POC decisions (2026-12-26, user):** chat for the POC is an
   OpenRouter model through an **OpenCode session** (no new resident LLM ports;
   local Qwen4/Qwen3-Coder chat can follow once the voice plane is solid);
@@ -268,6 +282,13 @@ Checkouts: `hrx-system` fork `ad1e21cf40` (C++ facades, PR #4256),
 
 ## Next steps
 
+0. **Primary web surface (epic `sw-0jb`, next up; plan
+   `docs/design/web-surface.md`)**: start with `sw-0jb.1` shared voice
+   pipeline and `sw-0jb.3` SPA shell in parallel, then `sw-0jb.2` hub
+   web-surface server (daemon HTTP/PWA + WS `mh.surface.v1` subset), then
+   `sw-0jb.4` audio engine/waveforms/controls and `sw-0jb.8` Tailscale Serve
+   phone/desktop validation; `sw-0jb.5` attachments, `.6` Opus-over-WS,
+   `.7` deferred WebRTC spike follow.
 1. **M2 (`sw-fr2.3`) in progress — try the voice POC** (`sw-fr2.3.1`):
    `scripts/poc-voice-servers.sh` (one `loom-serve` on :18084 with Granite ASR
    + Qwen3-TTS; manual serving, no `gpu-lock` needed),
@@ -350,6 +371,8 @@ PTT TUI, OpenCode/OpenRouter chat, Granite ASR, Qwen3-TTS `ryan`, one
 `audio.ptt.*`/`audio.append`/`audio.append_pcm`/`audio.cancel`; chat
 subprocess latency dominates end-to-audio (1.0-2.3 s measured); next:
 feel-test the POC, then finish remaining M2 pieces / start M3 (`sw-fr2.4`).
+Primary next phase is the web surface epic `sw-0jb` (plan in
+`docs/design/web-surface.md`).
 System: `pipewire-devel` 1.6.12 installed
 for M1 headers/bindgen; headset RF checks done with headset on; model output
 tones/captures in `scratch/audio/m1/`, live configs in `.tmp/m1-*`.

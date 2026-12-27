@@ -86,6 +86,7 @@ archiving, and beads workflow.
 
 - [High-level design (accepted v0)](docs/design/high-level-design.md)
 - [Design status and resume notes](docs/design/status.md) — living snapshot
+- [Primary web surface plan](docs/design/web-surface.md) — phone/desktop SPA plan (epic `sw-0jb`)
 - [v0 design ADRs](docs/design/adr/README.md) — decisions changed/added at design lock
 - [Models and prior art survey](docs/design/model-and-prior-survey.md)
 - [HRX / Loom audio serving surface analysis](docs/analysis/loom-audio-serving-surface.md)
