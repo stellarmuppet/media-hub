@@ -21,6 +21,7 @@ pub struct Config {
     pub speech: SpeechSection,
     pub agents: AgentsSection,
     pub policy: PolicySection,
+    pub web: media_hub_web::WebConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -400,6 +401,7 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             errors.push(format!("models.roles.{role}.deployment must not be empty"));
         }
     }
+    errors.extend(config.web.validation_errors());
     if errors.is_empty() {
         Ok(())
     } else {
@@ -458,6 +460,9 @@ mod tests {
         assert!(config.policy.confirm_privileged);
         assert!(!config.policy.record_raw_audio);
         assert!(config.policy.retention_days.is_none());
+        assert!(!config.web.enabled);
+        assert_eq!(config.web.listen, "127.0.0.1:8787");
+        assert_eq!(config.web.surface_id, "web");
     }
 
     #[test]
@@ -551,6 +556,43 @@ require_confirmation = ["submit_agent"]
             Err(ConfigError::Parse { .. }) => {}
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn web_section_parses_and_validates_loopback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            r#"
+[web]
+enabled = true
+listen = "127.0.0.1:8790"
+surface_id = "phone"
+max_input_bytes = 96000
+max_attachment_bytes = 1048576
+"#,
+        )
+        .unwrap();
+        let loaded = load_config(&path, true).unwrap();
+        assert!(loaded.config.web.enabled);
+        assert_eq!(loaded.config.web.listen, "127.0.0.1:8790");
+        assert_eq!(loaded.config.web.surface_id, "phone");
+        assert_eq!(loaded.config.web.max_input_bytes, 96_000);
+        assert_eq!(loaded.config.web.max_attachment_bytes, 1_048_576);
+
+        std::fs::write(&path, "[web]\nlisten = \"0.0.0.0:8787\"\n").unwrap();
+        match load_config(&path, true) {
+            Err(ConfigError::Validation(message)) => {
+                assert!(message.contains("loopback"), "{message}")
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        std::fs::write(&path, "[web]\nunknown_key = 1\n").unwrap();
+        assert!(matches!(
+            load_config(&path, true),
+            Err(ConfigError::Parse { .. })
+        ));
     }
 
     #[test]

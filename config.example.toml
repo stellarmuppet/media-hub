@@ -87,3 +87,13 @@ confirm_privileged = true
 require_confirmation = []
 record_raw_audio = false
 # retention_days = 14  # deferred: kept locally when unset
+
+[web]
+# Primary web surface (SPA/PWA + WebSocket mh.surface.v1 subset), started by
+# `media-hub serve` when enabled. Loopback only; TLS is terminated by
+# `tailscale serve --bg --https=443 http://127.0.0.1:8787`.
+enabled = false
+listen = "127.0.0.1:8787"
+surface_id = "web"
+max_input_bytes = 8388608        # buffered PCM16 per PTT turn (8 MiB)
+max_attachment_bytes = 26214400  # reserved upload limit (25 MiB; sw-0jb.5)

@@ -634,3 +634,83 @@ modules, no npm/build step):
   (system, user, companion, audio chip, image, video, held card), no console
   errors; screenshots kept in workspace `.tmp/` (not committed).
 
+---
+
+# Web surface server (`sw-0jb.2`, 2026-12-27)
+
+The hub daemon now owns the primary web listener (`crates/web`,
+`media-hub-web`); it is not a separate sidecar.
+
+- **Config / wiring:** `[web]` in `Config` (`media_hub_web::WebConfig`):
+  `enabled = false` default, `listen = "127.0.0.1:8787"`,
+  `surface_id = "web"`, `max_input_bytes = 8388608` (PTT buffer cap),
+  `max_attachment_bytes = 26214400` (reserved for `.5`). Validation requires a
+  loopback `IP:port` (TLS is terminated by Tailscale Serve), non-empty
+  surface id, and bounded limits; unknown keys are rejected. `examples/poc-voice.toml`
+  enables it; `config.example.toml` documents it. `media-hub serve` binds the
+  web listener before the control socket when enabled, starts it alongside
+  the RPC listener, records `web.started` / `web.stopped`, and stops it on
+  shutdown. `system.reload` does not restart listeners (same as audio). The
+  hub supplies a `PipelineFactory` (one `VoicePipeline` per connection via
+  `VoicePipeline::from_registry`) and a `Service`-backed `EventSink`.
+  `scripts/poc-voice-web.sh` starts GPU 0 Loom + `media-hub serve`, waits for
+  `/healthz`, prints local/Tailscale URLs, and optionally configures Tailscale
+  Serve (manual use; no `gpu-lock` for media on GPU 0).
+- **HTTP:** dependency-free static responder over tokio `TcpStream` (one
+  request per connection, `Connection: close`, 10 s header timeout, 16 KiB
+  header cap, CSP/nosniff/referrer headers). Embedded assets via
+  `include_bytes!`: `/`, `/index.html`, `/app.js`, `/audio-worklet.js`,
+  `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/icon-192.png`,
+  `/icon-512.png`, `/demo.webm`; `GET /healthz` returns
+  `{ok, service, version, protocol, surface_id}`; `POST /api/attachments`
+  returns `501 not_implemented` (reserved for `.5`); `/ws` requires a
+  WebSocket upgrade (`426` otherwise). WebSocket transport is
+  `tokio-tungstenite 0.30` + `futures-util` (handshake feature only; no TLS
+  stack in Rust); the HTTP parser is in-tree.
+- **WebSocket `/ws` (`mh.surface.v1` subset):** per-connection session with
+  one shared `VoicePipeline`, generation counter, turn ids, input buffer, and
+  worker events funneled through one channel so the async read/write loop does
+  not block on ASR/chat/TTS (`spawn_blocking` runs `run_turn_wav` /
+  `run_turn_text`). Supported client events: `hello` (validates protocol,
+  configured `surface_id`, `pcm16` codec, 24 kHz mono geometry),
+  `ptt.down`, `ptt.up`, `text.send` (typed-text extension; skips ASR),
+  `interrupt`, `playback.done`, `new` (resets OpenCode session/history and
+  turn ids), `ping`. Hub events: `welcome` (`session_id`, stream ids 1=input
+  / 2=output, 24 kHz mono pcm16 geometry, companion name, input limit),
+  `state {idle|listening|thinking|speaking}` (`generation`, `turn_id`),
+  `transcript` (`source: asr|text`, `asr_ms`, `final`), `response.text`
+  (`held` boolean plus `offer`/`reason` for held replies; `text` is the full
+  reply), `turn.timing` (`final:false` after chat with ASR/chat/cost/gate,
+  `final:true` after TTS with TTFA/end-to-first-audio/total/playback estimate),
+  `output.cancel {generation, fade_ms}`, `error {code, message, ...}`,
+  `pong`. Binary frames use the 24-byte header from `protocol::surface`
+  (version 1, kind 1 input / 2 output, format 1 PCM16LE, sample rate 24 kHz
+  mono, stream id, generation, `start_frame` on the 48 kHz hub timeline;
+  cumulative input/output frame cursors advance by `frames * 2`). Input is
+  buffered only while listening for the current generation, capped by
+  `max_input_bytes`, checked for odd payloads, minimum 480 frames (20 ms) and
+  `-50 dBFS` silence floor before WAV assembly + ASR. Output is streamed as
+  24 kHz PCM16LE chunks with generation/start_frame; generation bumps on
+  every new turn/cancel and stale worker frames/events are dropped by the
+  session. `ptt.down`/`text.send` while speaking cancel the active TTS
+  token, send `output.cancel` for the old generation, and start the new turn
+  (half-duplex PTT-cancels-speech). `interrupt` discards listening or cancels
+  thinking/speaking; `new` resets conversation state. Speaking returns idle
+  on client `playback.done` (or a playback-duration + 1.5 s fallback timer).
+- **Event log integration:** web sessions record `web.session.open`,
+  `web.turn`, `web.transcript`, `web.response`, `web.turn.timing`,
+  `web.output.cancel`, `web.playback.done`, `web.playback.timeout`,
+  `web.conversation.reset`, `web.error`, `web.session.close` (plus daemon
+  `web.started`/`web.stopped`) with session ids; constants added in
+  `protocol::event`.
+- **Tests:** `crates/web/tests/web.rs` offline integration tests start the
+  real web listener with injected fake ASR/chat/TTS engines and cover static
+  assets/healthz/attachment stub, hello/welcome + typed turn + timing + binary
+  output frame headers, PTT binary input -> WAV assembly -> ASR/chat/TTS
+  streaming + playback.done, interrupt during speaking with stale-generation
+  worker drop, malformed JSON/unknown events, `input_too_large`, too-short and
+  silence rejection, `new` reset, and handshake surface/codec errors. Config
+  validation tests added in `hub::config` and `media-hub-web`.
+- **Live validation** (browser/phone against Granite + OpenCode + Qwen3-TTS)
+  is performed with the audio-engine step (`sw-0jb.4`) and recorded there.
+

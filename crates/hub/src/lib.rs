@@ -10,6 +10,7 @@ pub mod models_rpc;
 pub mod paths;
 pub mod server;
 pub mod service;
+pub mod web;
 
 pub use config::{load_config, Config, ConfigError, LoadedConfig};
 pub use paths::RuntimePaths;

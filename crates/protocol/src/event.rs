@@ -30,6 +30,18 @@ pub const KIND_AUDIO_PTT_CANCEL: &str = "audio.ptt.cancel";
 pub const KIND_AUDIO_APPEND: &str = "audio.append";
 pub const KIND_AUDIO_APPEND_PCM: &str = "audio.append_pcm";
 pub const KIND_AUDIO_CANCEL: &str = "audio.cancel";
+pub const KIND_WEB_STARTED: &str = "web.started";
+pub const KIND_WEB_STOPPED: &str = "web.stopped";
+pub const KIND_WEB_SESSION_OPEN: &str = "web.session.open";
+pub const KIND_WEB_SESSION_CLOSE: &str = "web.session.close";
+pub const KIND_WEB_TURN: &str = "web.turn";
+pub const KIND_WEB_TRANSCRIPT: &str = "web.transcript";
+pub const KIND_WEB_RESPONSE: &str = "web.response";
+pub const KIND_WEB_TIMING: &str = "web.turn.timing";
+pub const KIND_WEB_OUTPUT_CANCEL: &str = "web.output.cancel";
+pub const KIND_WEB_ERROR: &str = "web.error";
+pub const KIND_WEB_PLAYBACK_DONE: &str = "web.playback.done";
+pub const KIND_WEB_CONVERSATION_RESET: &str = "web.conversation.reset";
 
 /// One typed event in the hub event log and on the `event` notification stream.
 ///

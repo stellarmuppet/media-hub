@@ -12,6 +12,7 @@ media-hub-models = { path = "../models" }
 media-hub-protocol = { path = "../protocol" }
 media-hub-rpc = { path = "../rpc" }
 media-hub-voice = { path = "../voice" }
+media-hub-web = { path = "../web" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -13,6 +13,7 @@ members = [
   "crates/signal",
   "crates/store",
   "crates/voice",
+  "crates/web",
 ]
 
 [workspace.package]
@@ -30,3 +31,5 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 thiserror = "2"
 tempfile = "3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

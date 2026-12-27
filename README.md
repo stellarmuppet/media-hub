@@ -71,6 +71,27 @@ seed 0). It is a stopgap before wake-word/hot-mic (M4); see
 details, dependency justifications, toolchain setup, CLI reference, and POC
 metrics, and [config.example.toml](config.example.toml) for the config shape.
 
+### Primary web surface (epic `sw-0jb`)
+
+`media-hub serve` also serves the phone/desktop SPA/PWA and WebSocket
+`mh.surface.v1` subset on loopback when `[web] enabled = true` (see
+`examples/poc-voice.toml`). For manual use (GPU 0 media models, no `gpu-lock`):
+
+```sh
+# builds: see below; starts GPU 0 Granite + Qwen3-TTS and media-hub serve
+sources/media-hub/scripts/poc-voice-web.sh
+# open http://127.0.0.1:8787/ locally, or expose via Tailscale Serve:
+tailscale serve --bg --https=443 http://127.0.0.1:8787
+# phone on tailnet: https://muppet1.<tailnet>.ts.net/
+# UI preview with sample multimodal messages (no server needed): /?demo=1
+```
+
+The SPA has toggle push-to-talk with mic/playback waveforms, chat transcript
+with audio/image/video content blocks, held-reply offer card, compact timings,
+settings (mic/speaker/volume/mute/echo-NS-AGC/PTT mode), PWA manifest/icons,
+and typed-text fallback. WebSocket + 24 kHz mono PCM16 via Web Audio is v0;
+Opus-over-WS, attachment uploads, and the deferred WebRTC spike follow.
+
 ## Workspace
 
 Development happens in the `media-hub-ws` workspace:

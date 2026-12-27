@@ -1,8 +1,9 @@
 # Voice POC spike configuration (2026-12-26).
 #
 # Use with:
-#   media-hub --config examples/poc-voice.toml serve      # audio plane + RPC
+#   media-hub --config examples/poc-voice.toml serve      # audio plane + RPC + web surface
 #   media-hub --config examples/poc-voice.toml talk       # PTT TUI
+#   open http://127.0.0.1:8787/ (or via Tailscale Serve)  # primary web surface
 #
 # One loom-serve on GPU 0 (amdgpu://0, display/media card) at :18084 hosts both
 # Granite ASR and Qwen3-TTS CustomVoice; start it with
@@ -32,3 +33,12 @@ options = { language = "English" }
 deployment = "Qwen/Qwen3-TTS-12Hz-1.7B"
 preset = "custom"
 options = { voice = "ryan", instructions = "Dry and sarcastic.", seed = 0 }
+
+# Primary web surface (epic sw-0jb): serves the SPA/PWA and /ws from
+# `media-hub serve` on loopback. Open http://127.0.0.1:8787/ locally, or
+# expose via Tailscale Serve:
+#   tailscale serve --bg --https=443 http://127.0.0.1:8787
+[web]
+enabled = true
+listen = "127.0.0.1:8787"
+surface_id = "web"

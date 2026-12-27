@@ -1415,6 +1415,30 @@ async fn run_serve(config_flag: Option<&Path>) -> Result<u8, CliError> {
     let config: Config = loaded.config;
     let paths = RuntimePaths::resolve(config_flag, &config);
     media_hub_hub::init_tracing(config.hub.log_filter.as_deref());
+
+    // Bind the web listener first when enabled so an address conflict fails
+    // before touching the control socket or opening the event store.
+    let web_listener = if config.web.enabled {
+        match media_hub_web::bind(&config.web.listen).await {
+            Ok(listener) => Some(listener),
+            Err(err) => {
+                return Err(CliError {
+                    exit: if err.kind() == std::io::ErrorKind::AddrInUse {
+                        EXIT_CONFLICT
+                    } else {
+                        EXIT_ERROR
+                    },
+                    text: format!(
+                        "failed to bind web listener on {}: {err}\n  hint: stop the other listener or change [web] listen in config.toml",
+                        config.web.listen
+                    ),
+                })
+            }
+        }
+    } else {
+        None
+    };
+
     let listener = bind_socket(&paths.socket_path).map_err(|err| match err {
         BindError::Conflict(path) => CliError {
             exit: EXIT_CONFLICT,
@@ -1425,7 +1449,7 @@ async fn run_serve(config_flag: Option<&Path>) -> Result<u8, CliError> {
         },
         BindError::Io { .. } => CliError::error(err.to_string()),
     })?;
-    let service = Service::new(paths.clone(), config, loaded.exists)
+    let service = Service::new(paths.clone(), config.clone(), loaded.exists)
         .map_err(|err| CliError::error(format!("failed to open event store: {err}")))?;
     service.record_event(
         KIND_SYSTEM_STARTED,
@@ -1437,6 +1461,36 @@ async fn run_serve(config_flag: Option<&Path>) -> Result<u8, CliError> {
             "socket": paths.socket_path.display().to_string(),
         }),
     );
+
+    let web_task = if let Some(web_listener) = web_listener {
+        let runtime = media_hub_hub::web::runtime_for(&service, &config, &paths, &config.web);
+        service.record_event(
+            "web.started",
+            None,
+            None,
+            json!({
+                "listen": config.web.listen,
+                "surface_id": config.web.surface_id,
+            }),
+        );
+        let shutdown = service.shutdown_receiver();
+        let handle =
+            tokio::spawn(
+                async move { media_hub_web::serve(web_listener, runtime, shutdown).await },
+            );
+        println!(
+            "web surface listening on http://{}/ (surface_id {})",
+            config.web.listen, config.web.surface_id
+        );
+        println!(
+            "  TLS/phone hint: tailscale serve --bg --https=443 http://{}",
+            config.web.listen
+        );
+        Some(handle)
+    } else {
+        None
+    };
+
     println!(
         "media-hub {} listening on {} (pid {})",
         media_hub_hub::VERSION,
@@ -1445,6 +1499,15 @@ async fn run_serve(config_flag: Option<&Path>) -> Result<u8, CliError> {
     );
     let _ = std::io::stdout().flush();
     let result = serve_listener(service.clone(), listener).await;
+    if let Some(handle) = web_task {
+        match tokio::time::timeout(Duration::from_secs(3), handle).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(err))) => eprintln!("media-hub: web listener ended with an error: {err}"),
+            Ok(Err(err)) => eprintln!("media-hub: web listener task failed: {err}"),
+            Err(_) => eprintln!("media-hub: web listener did not stop within 3 s"),
+        }
+        service.record_event("web.stopped", None, None, json!({}));
+    }
     service.record_event(
         KIND_SYSTEM_STOPPING,
         None,
