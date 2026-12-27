@@ -42,3 +42,6 @@ options = { voice = "ryan", instructions = "Dry and sarcastic.", seed = 0 }
 enabled = true
 listen = "127.0.0.1:8787"
 surface_id = "web"
+# Defaults: max_attachment_bytes = 25 MiB, max_attachment_turn_bytes = 50 MiB,
+# max_attachments_per_turn = 4, attachment_retention_days = None (local-only
+# store under <state_dir>/attachments/, no cloud upload).

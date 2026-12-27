@@ -10,7 +10,8 @@ const OUTPUT_GEOMETRY = { sample_rate: 24000, channels: 1, format: 'pcm16' };
 const FRAME_HEADER_BYTES = 24;
 const SETTINGS_KEY = 'media-hub.web.settings.v1';
 const DEMO = new URLSearchParams(location.search).has('demo');
-const ATTACHMENTS_ENABLED = false;
+const ATTACHMENTS_ENABLED = true;
+const MAX_PENDING_ATTACHMENTS = 4;
 
 const $ = (selector) => document.querySelector(selector);
 const els = {
@@ -59,6 +60,11 @@ const els = {
   lightboxImg: $('#lightbox-img'),
   lightboxClose: $('#lightbox-close'),
   toast: $('#toast'),
+  pendingAttachments: $('#pending-attachments'),
+  cameraInput: $('#camera-input'),
+  photoInput: $('#photo-input'),
+  videoInput: $('#video-input'),
+  audioInput: $('#audio-input'),
 };
 
 let idCounter = 0;
@@ -119,6 +125,8 @@ const state = {
   generation: 0,
   currentTurnId: null,
   messages: [],
+  pendingAttachments: [],
+  turnAttachments: new Map(),
   pendingTimings: new Map(),
   settings: loadSettings(),
   companionName: 'Companion',
@@ -533,8 +541,10 @@ function handleServerEvent(msg) {
       if (['idle', 'listening', 'thinking', 'speaking'].includes(next)) {
         state.status = next;
         if (typeof msg.generation === 'number') state.generation = msg.generation;
+        const previousTurnId = state.currentTurnId;
         if (next === 'idle') {
           state.currentTurnId = null;
+          if (previousTurnId != null) restoreTurnAttachmentsIfIncomplete(previousTurnId);
         } else if (msg.turn_id != null) {
           state.currentTurnId = msg.turn_id;
         }
@@ -545,10 +555,31 @@ function handleServerEvent(msg) {
       renderChrome();
       break;
     }
+    case 'attachment.added': {
+      const turnId = msg.turn_id;
+      const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+      if (turnId == null || attachments.length === 0) break;
+      state.turnAttachments.set(turnId, attachments);
+      let entry = state.messages.find((m) => m.role === 'user' && m.turnId === turnId);
+      if (!entry) {
+        entry = makeMessage('user', [], { turnId, source: 'pending' });
+        state.messages.push(entry);
+      }
+      entry.attachments = attachments;
+      const textBlock = (entry.blocks || []).find((block) => block.type === 'text');
+      entry.blocks = [...(textBlock ? [textBlock] : []), ...attachmentBlocks(attachments)];
+      state.currentTurnId = turnId;
+      renderThread(true);
+      renderChrome();
+      break;
+    }
     case 'transcript': {
       if (msg.generation != null && msg.generation < state.generation) break;
       const turnId = msg.turn_id;
       if (turnId == null) break;
+      const attachments = Array.isArray(msg.attachments)
+        ? msg.attachments
+        : state.turnAttachments.get(turnId) || [];
       let entry = state.messages.find((m) => m.role === 'user' && m.turnId === turnId);
       if (!entry) {
         entry = makeMessage('user', [], {
@@ -557,7 +588,13 @@ function handleServerEvent(msg) {
         });
         state.messages.push(entry);
       }
-      entry.blocks = [{ type: 'text', text: String(msg.text || '') }];
+      entry.source = msg.source || entry.source || 'asr';
+      entry.attachments = attachments;
+      entry.blocks = [
+        { type: 'text', text: String(msg.text || '') },
+        ...attachmentBlocks(attachments),
+      ];
+      state.turnAttachments.delete(turnId);
       state.currentTurnId = turnId;
       renderThread(true);
       renderChrome();
@@ -656,6 +693,17 @@ function handleServerEvent(msg) {
     }
     case 'error': {
       showToast(msg.message ? String(msg.message) : 'Hub error.', 'error');
+      if (msg.turn_id != null) {
+        const entry = state.messages.find((m) => m.role === 'user' && m.turnId === msg.turn_id);
+        if (entry && !(entry.blocks || []).some((block) => block.type === 'text')) {
+          const attachments = entry.attachments || state.turnAttachments.get(msg.turn_id) || [];
+          state.messages = state.messages.filter((message) => message !== entry);
+          state.turnAttachments.delete(msg.turn_id);
+          if (attachments.length) restorePendingAttachmentInfos(attachments);
+          renderThread(false);
+          renderChrome();
+        }
+      }
       break;
     }
     case 'pong': {
@@ -1458,17 +1506,25 @@ function pttToggle() {
   }
   if (state.status === 'thinking') return;
   if (state.status === 'speaking') {
+    const attachments = takePendingAttachmentsForSend();
+    if (attachments === null) return;
     if (audioEngine) {
       audioEngine.cancelOutput(null, 50);
       if (typeof audioEngine.prepareForSpeech === 'function') audioEngine.prepareForSpeech();
     }
-    sendClientEvent({ type: 'ptt.down' });
+    const message = { type: 'ptt.down' };
+    if (attachments.length) message.attachments = attachments;
+    sendClientEvent(message);
     return;
   }
+  const attachments = takePendingAttachmentsForSend();
+  if (attachments === null) return;
   if (audioEngine && typeof audioEngine.prepareForSpeech === 'function') {
     audioEngine.prepareForSpeech();
   }
-  sendClientEvent({ type: 'ptt.down' });
+  const message = { type: 'ptt.down' };
+  if (attachments.length) message.attachments = attachments;
+  sendClientEvent(message);
 }
 
 function cancelCurrent() {
@@ -1484,6 +1540,13 @@ function newChat() {
     audioEngine.cancelLocal();
   }
   if (isOnline()) transport.send({ type: 'new' });
+  for (const entry of state.pendingAttachments) {
+    if (entry.abort) entry.abort.abort();
+    if (entry.previewUrl && entry.previewUrl.startsWith('blob:')) URL.revokeObjectURL(entry.previewUrl);
+  }
+  state.pendingAttachments = [];
+  state.turnAttachments.clear();
+  renderPendingAttachments();
   state.messages = [];
   state.pendingTimings.clear();
   state.currentTurnId = null;
@@ -1504,13 +1567,17 @@ function submitTyped(event) {
     showToast('Not connected to the hub yet.', 'error');
     return;
   }
+  const attachments = takePendingAttachmentsForSend();
+  if (attachments === null) return;
   if (state.status === 'speaking') {
     if (audioEngine && typeof audioEngine.cancelLocal === 'function') audioEngine.cancelLocal();
   }
   if (audioEngine && typeof audioEngine.unlock === 'function') audioEngine.unlock();
   els.typedInput.value = '';
   updateSendButton();
-  sendClientEvent({ type: 'text.send', text });
+  const message = { type: 'text.send', text };
+  if (attachments.length) message.attachments = attachments;
+  sendClientEvent(message);
 }
 
 function showToast(message, kind = 'info') {
@@ -1560,6 +1627,9 @@ function renderChrome() {
 
   // Header back / new chat / settings
   const busy = busyStatus();
+  const attachmentsUploading = state.pendingAttachments.some((entry) => entry.status === 'uploading');
+  const attachmentsFailed = state.pendingAttachments.some((entry) => entry.status === 'error');
+  const attachmentBlocked = attachmentsUploading || attachmentsFailed;
   els.backBtn.disabled = !isOnline();
   if (busy) {
     els.backBtn.textContent = state.status === 'speaking' ? 'Stop' : 'Cancel';
@@ -1602,6 +1672,12 @@ function renderChrome() {
     els.pttBtn.setAttribute('aria-label', 'Tap to talk');
   }
 
+  if (attachmentBlocked && isOnline() && state.status !== 'listening' && state.status !== 'thinking') {
+    els.pttBtn.disabled = true;
+    els.pttLabel.textContent = attachmentsUploading ? 'Uploading…' : 'Tap to talk';
+  }
+  els.attachBtn.disabled = !isOnline() || state.status === 'listening' || state.status === 'thinking';
+
   // Cancel button in composer dock
   if (busy) {
     els.cancelBtn.classList.remove('hidden');
@@ -1614,7 +1690,8 @@ function renderChrome() {
   // Typed input disabled while listening or thinking
   const typedDisabled = !isOnline() || state.status === 'listening' || state.status === 'thinking';
   els.typedInput.disabled = typedDisabled;
-  els.sendBtn.disabled = typedDisabled || els.typedInput.value.trim().length === 0;
+  els.sendBtn.disabled =
+    typedDisabled || attachmentBlocked || els.typedInput.value.trim().length === 0;
   updateSendButton();
 
   // Typing / pending indicator
@@ -1627,7 +1704,11 @@ function renderChrome() {
     thinking: 'Transcribing and thinking… Cancel stops this turn.',
     speaking: 'Companion is speaking. Tap the button to interrupt and talk.',
   };
-  if (state.connection === 'connecting') {
+  if (attachmentBlocked) {
+    els.composerHint.textContent = attachmentsUploading
+      ? 'Uploading attachments…'
+      : 'Remove failed attachments to continue.';
+  } else if (state.connection === 'connecting') {
     els.composerHint.textContent = 'Connecting to the media hub…';
   } else if (state.connection === 'offline') {
     els.composerHint.textContent = 'Offline — reconnecting with backoff…';
@@ -1651,7 +1732,11 @@ function renderChrome() {
 
 function updateSendButton() {
   const typedDisabled = !isOnline() || state.status === 'listening' || state.status === 'thinking';
-  els.sendBtn.disabled = typedDisabled || els.typedInput.value.trim().length === 0;
+  const attachmentBlocked = state.pendingAttachments.some(
+    (entry) => entry.status === 'uploading' || entry.status === 'error',
+  );
+  els.sendBtn.disabled =
+    typedDisabled || attachmentBlocked || els.typedInput.value.trim().length === 0;
 }
 
 let forceThreadScroll = false;
@@ -1765,6 +1850,7 @@ function renderAudioBlock(block) {
   const chip = document.createElement('div');
   chip.className = 'audio-chip';
   chip.dataset.playing = 'false';
+  if (block.src) chip.dataset.src = block.src;
 
   const playBtn = document.createElement('button');
   playBtn.type = 'button';
@@ -1797,6 +1883,17 @@ function renderAudioBlock(block) {
         audioEl.addEventListener('ended', () => setPlaying(false));
         audioEl.addEventListener('pause', () => setPlaying(false));
         audioEl.addEventListener('play', () => setPlaying(true));
+        if (!block.duration_ms) {
+          audioEl.addEventListener(
+            'loadedmetadata',
+            () => {
+              if (Number.isFinite(audioEl.duration)) {
+                duration.textContent = formatDuration(audioEl.duration * 1000);
+              }
+            },
+            { once: true },
+          );
+        }
       }
       audioEl.volume = Math.max(0, Math.min(1, Number(state.settings.volume) || 0));
       audioEl.muted = !!state.settings.muted;
@@ -2016,6 +2113,452 @@ function drawWavePlaceholder(canvas, color, active = false) {
 }
 
 // ---------------------------------------------------------------------------
+// Multimodal attachments (local upload, client previews, pending chips)
+// ---------------------------------------------------------------------------
+
+function attachmentKindFromFile(file) {
+  const mime = String(file && file.type ? file.type : '').toLowerCase();
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  const name = String(file && file.name ? file.name : '');
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  if (['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'].includes(ext)) return 'image';
+  if (['mp4', 'webm', 'mov'].includes(ext)) return 'video';
+  if (['wav', 'mp3', 'm4a', 'ogg', 'opus'].includes(ext)) return 'audio';
+  return null;
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function attachmentBlock(info) {
+  if (!info) return null;
+  if (info.kind === 'image') {
+    return {
+      type: 'image',
+      src: info.url,
+      alt: info.filename || 'Image attachment',
+      caption: info.filename || 'image attachment',
+    };
+  }
+  if (info.kind === 'video') {
+    return {
+      type: 'video',
+      src: info.url,
+      poster: info.thumbnail_url || undefined,
+      alt: info.filename || 'Video attachment',
+      caption: info.filename || 'video attachment',
+    };
+  }
+  if (info.kind === 'audio') {
+    return { type: 'audio', src: info.url, duration_ms: info.duration_ms || 0 };
+  }
+  return { type: 'text', text: `[attachment ${info.filename || info.id}]` };
+}
+
+function attachmentBlocks(attachments) {
+  const blocks = [];
+  for (const info of attachments || []) {
+    const block = attachmentBlock(info);
+    if (block) blocks.push(block);
+  }
+  return blocks;
+}
+
+function makeImageMetadata(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      URL.revokeObjectURL(url);
+      resolve(result);
+    };
+    img.onload = () => {
+      const width = img.naturalWidth || null;
+      const height = img.naturalHeight || null;
+      try {
+        if (!width || !height) {
+          finish({ blob: null, width, height });
+          return;
+        }
+        const max = 320;
+        const scale = Math.min(1, max / Math.max(width, height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish({ blob: null, width, height });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => finish({ blob: blob && blob.type ? blob : null, width, height }), 'image/jpeg', 0.82);
+      } catch (_err) {
+        finish({ blob: null, width, height });
+      }
+    };
+    img.onerror = () => finish({ blob: null, width: null, height: null });
+    img.src = url;
+  });
+}
+
+function makeVideoMetadata(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      try {
+        video.removeAttribute('src');
+        video.load();
+      } catch (_err) {
+        // ignore
+      }
+      URL.revokeObjectURL(url);
+      resolve(result);
+    };
+    const capture = () => {
+      try {
+        const width = video.videoWidth || null;
+        const height = video.videoHeight || null;
+        const durationMs = Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : null;
+        if (!width || !height) {
+          finish({ blob: null, width, height, durationMs });
+          return;
+        }
+        const max = 320;
+        const scale = Math.min(1, max / Math.max(width, height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish({ blob: null, width, height, durationMs });
+          return;
+        }
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => finish({ blob: blob && blob.type ? blob : null, width, height, durationMs }),
+          'image/jpeg',
+          0.8,
+        );
+      } catch (_err) {
+        finish({ blob: null, width: null, height: null, durationMs: null });
+      }
+    };
+    video.onloadedmetadata = () => {
+      try {
+        const duration = Number.isFinite(video.duration) ? video.duration : 0;
+        video.currentTime = Math.min(0.1, Math.max(0, duration / 2));
+      } catch (_err) {
+        capture();
+      }
+    };
+    video.onseeked = () => capture();
+    video.onerror = () => finish({ blob: null, width: null, height: null, durationMs: null });
+    setTimeout(() => capture(), 1200);
+    video.src = url;
+  });
+}
+
+function readAudioDurationMs(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      try {
+        audio.removeAttribute('src');
+        audio.load();
+      } catch (_err) {
+        // ignore
+      }
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    audio.onloadedmetadata = () => {
+      finish(Number.isFinite(audio.duration) ? Math.round(audio.duration * 1000) : null);
+    };
+    audio.onerror = () => finish(null);
+    setTimeout(() => finish(null), 1500);
+    audio.src = url;
+  });
+}
+
+function removePendingAttachment(localId) {
+  const index = state.pendingAttachments.findIndex((entry) => entry.localId === localId);
+  if (index < 0) return;
+  const [entry] = state.pendingAttachments.splice(index, 1);
+  if (entry.abort) {
+    try {
+      entry.abort.abort();
+    } catch (_err) {
+      // ignore
+    }
+  }
+  if (entry.previewUrl && entry.previewUrl.startsWith('blob:')) {
+    URL.revokeObjectURL(entry.previewUrl);
+  }
+  renderPendingAttachments();
+  renderChrome();
+}
+
+function takePendingAttachmentsForSend() {
+  if (state.pendingAttachments.some((entry) => entry.status === 'uploading')) {
+    showToast('Wait for attachments to finish uploading.', 'error');
+    return null;
+  }
+  if (state.pendingAttachments.some((entry) => entry.status === 'error')) {
+    showToast('Remove failed attachments before sending.', 'error');
+    return null;
+  }
+  const infos = state.pendingAttachments
+    .filter((entry) => entry.status === 'ready' && entry.info)
+    .map((entry) => entry.info);
+  for (const entry of state.pendingAttachments) {
+    if (entry.previewUrl && entry.previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(entry.previewUrl);
+    }
+  }
+  state.pendingAttachments = [];
+  renderPendingAttachments();
+  return infos;
+}
+
+function restorePendingAttachmentInfos(infos) {
+  if (!Array.isArray(infos) || infos.length === 0) return;
+  for (const info of infos) {
+    if (!info || !info.id) continue;
+    if (state.pendingAttachments.some((entry) => entry.info && entry.info.id === info.id)) continue;
+    if (state.pendingAttachments.length >= MAX_PENDING_ATTACHMENTS) break;
+    state.pendingAttachments.push({
+      localId: nextId('att'),
+      kind: info.kind || 'audio',
+      fileName: info.filename || 'attachment',
+      size: info.size || 0,
+      previewUrl: info.thumbnail_url || (info.kind === 'image' ? info.url : null),
+      status: 'ready',
+      info,
+      error: null,
+      abort: null,
+      source: info.source || 'web',
+    });
+  }
+  renderPendingAttachments();
+  renderChrome();
+}
+
+function restoreTurnAttachmentsIfIncomplete(turnId) {
+  const entry = state.messages.find((m) => m.role === 'user' && m.turnId === turnId);
+  if (!entry || (entry.blocks || []).some((block) => block.type === 'text')) return;
+  const attachments = entry.attachments || state.turnAttachments.get(turnId) || [];
+  state.messages = state.messages.filter((message) => message !== entry);
+  state.turnAttachments.delete(turnId);
+  if (attachments.length) restorePendingAttachmentInfos(attachments);
+  renderThread(false);
+}
+
+function renderPendingAttachments() {
+  const container = els.pendingAttachments;
+  if (!container) return;
+  const items = state.pendingAttachments;
+  if (items.length === 0) {
+    container.replaceChildren();
+    container.classList.add('hidden');
+    return;
+  }
+  container.classList.remove('hidden');
+  const fragment = document.createDocumentFragment();
+  for (const entry of items) {
+    const chip = document.createElement('div');
+    chip.className = 'pending-chip';
+    chip.dataset.status = entry.status;
+    chip.dataset.kind = entry.kind;
+    chip.dataset.localId = entry.localId;
+
+    const thumbSrc = entry.info && entry.info.thumbnail_url
+      ? entry.info.thumbnail_url
+      : entry.kind === 'image'
+        ? entry.previewUrl
+        : null;
+    let thumb;
+    if (thumbSrc) {
+      thumb = document.createElement('img');
+      thumb.className = 'pending-thumb';
+      thumb.src = thumbSrc;
+      thumb.alt = '';
+    } else if (entry.kind === 'video' && entry.previewUrl) {
+      thumb = document.createElement('video');
+      thumb.className = 'pending-thumb';
+      thumb.src = entry.previewUrl;
+      thumb.muted = true;
+      thumb.playsInline = true;
+      thumb.preload = 'metadata';
+    } else {
+      thumb = document.createElement('span');
+      thumb.className = 'pending-thumb';
+      thumb.textContent = entry.kind === 'audio' ? 'AUDIO' : entry.kind === 'video' ? 'VIDEO' : 'IMAGE';
+    }
+
+    const info = document.createElement('div');
+    info.className = 'pending-info';
+    const name = document.createElement('span');
+    name.className = 'pending-name';
+    name.textContent = entry.fileName;
+    name.title = entry.fileName;
+    const meta = document.createElement('span');
+    meta.className = 'pending-meta';
+    let metaText = `${formatBytes(entry.size)} · ${entry.kind}`;
+    if (entry.status === 'uploading') metaText = 'Uploading…';
+    else if (entry.status === 'error') metaText = entry.error || 'Upload failed';
+    else if (entry.info && entry.info.duration_ms) metaText += ` · ${formatDuration(entry.info.duration_ms)}`;
+    meta.textContent = metaText;
+    meta.title = metaText;
+    info.append(name, meta);
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'pending-remove';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Remove ${entry.fileName}`);
+    remove.addEventListener('click', () => removePendingAttachment(entry.localId));
+
+    chip.append(thumb, info, remove);
+    if (entry.status === 'uploading') {
+      const progress = document.createElement('span');
+      progress.className = 'pending-progress';
+      progress.setAttribute('aria-hidden', 'true');
+      chip.appendChild(progress);
+    }
+    fragment.appendChild(chip);
+  }
+  container.replaceChildren(fragment);
+}
+
+async function uploadPendingAttachment(entry, file) {
+  const controller = new AbortController();
+  entry.abort = controller;
+  try {
+    let thumbnailBlob = null;
+    let width = null;
+    let height = null;
+    let durationMs = null;
+    if (entry.kind === 'image') {
+      const meta = await makeImageMetadata(file);
+      thumbnailBlob = meta.blob;
+      width = meta.width;
+      height = meta.height;
+    } else if (entry.kind === 'video') {
+      const meta = await makeVideoMetadata(file);
+      thumbnailBlob = meta.blob;
+      width = meta.width;
+      height = meta.height;
+      durationMs = meta.durationMs;
+    } else if (entry.kind === 'audio') {
+      durationMs = await readAudioDurationMs(file);
+    }
+    if (!state.pendingAttachments.includes(entry)) return;
+    const form = new FormData();
+    form.append('file', file, entry.fileName);
+    if (thumbnailBlob) form.append('thumbnail', thumbnailBlob, 'thumbnail.jpg');
+    form.append('source', entry.source || 'web');
+    if (width) form.append('width', String(width));
+    if (height) form.append('height', String(height));
+    if (durationMs != null) form.append('duration_ms', String(durationMs));
+    const response = await fetch('/api/attachments', {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (_err) {
+      data = null;
+    }
+    if (!response.ok) {
+      throw new Error((data && data.message) || `Upload failed (HTTP ${response.status})`);
+    }
+    if (!data || !data.id) throw new Error('Upload response is missing an attachment id.');
+    if (!state.pendingAttachments.includes(entry)) return;
+    entry.info = data;
+    entry.status = 'ready';
+    entry.error = null;
+    entry.abort = null;
+    renderPendingAttachments();
+    renderChrome();
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (!state.pendingAttachments.includes(entry)) return;
+    entry.status = 'error';
+    entry.error = (err && err.message) || 'Upload failed';
+    entry.abort = null;
+    renderPendingAttachments();
+    renderChrome();
+    showToast(entry.error, 'error');
+  } finally {
+    if (entry.abort === controller) entry.abort = null;
+  }
+}
+
+function addAttachmentFiles(fileList, sourceHint = 'web') {
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+  if (!isOnline()) {
+    showToast('Not connected to the hub yet.', 'error');
+    return;
+  }
+  closeSheet(els.attachmentSheet, els.attachmentBackdrop);
+  for (const file of files) {
+    if (state.pendingAttachments.length >= MAX_PENDING_ATTACHMENTS) {
+      showToast(`At most ${MAX_PENDING_ATTACHMENTS} attachments per turn.`, 'error');
+      break;
+    }
+    const kind = attachmentKindFromFile(file);
+    if (!kind) {
+      showToast(`Unsupported attachment type: ${file.name || 'file'}`, 'error');
+      continue;
+    }
+    if (!file.size) {
+      showToast('Cannot attach an empty file.', 'error');
+      continue;
+    }
+    const entry = {
+      localId: nextId('att'),
+      kind,
+      fileName: file.name || 'attachment',
+      size: file.size,
+      previewUrl: kind === 'image' || kind === 'video' || kind === 'audio' ? URL.createObjectURL(file) : null,
+      status: 'uploading',
+      info: null,
+      error: null,
+      abort: null,
+      source: sourceHint || 'web',
+    };
+    state.pendingAttachments.push(entry);
+    renderPendingAttachments();
+    renderChrome();
+    uploadPendingAttachment(entry, file);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Sheets, lightbox, devices, demo data
 // ---------------------------------------------------------------------------
 
@@ -2216,10 +2759,10 @@ function bindEvents() {
   els.newChatBtn.addEventListener('click', () => newChat());
   els.attachBtn.addEventListener('click', () => {
     if (!ATTACHMENTS_ENABLED) {
-      openSheet(els.attachmentSheet, els.attachmentBackdrop);
-    } else {
-      openSheet(els.attachmentSheet, els.attachmentBackdrop);
+      showToast('Attachments are not enabled in this build.');
+      return;
     }
+    openSheet(els.attachmentSheet, els.attachmentBackdrop);
   });
   els.typedForm.addEventListener('submit', submitTyped);
   els.typedInput.addEventListener('input', updateSendButton);
@@ -2234,11 +2777,29 @@ function bindEvents() {
     if (event.target === els.lightbox) closeLightbox();
   });
 
-  for (const choice of document.querySelectorAll('[data-attachment-kind]')) {
+  for (const choice of document.querySelectorAll('[data-attachment-target]')) {
     choice.addEventListener('click', () => {
-      showToast('Attachments are coming in the next step (photos, short video, short audio).');
+      if (!ATTACHMENTS_ENABLED) {
+        showToast('Attachments are not enabled in this build.');
+        return;
+      }
+      const target = document.getElementById(choice.dataset.attachmentTarget || '');
+      closeSheet(els.attachmentSheet, els.attachmentBackdrop);
+      if (target) target.click();
     });
   }
+  const bindFileInput = (input, source) => {
+    if (!input) return;
+    input.addEventListener('change', () => {
+      const files = Array.from(input.files || []);
+      input.value = '';
+      addAttachmentFiles(files, source);
+    });
+  };
+  bindFileInput(els.cameraInput, 'camera');
+  bindFileInput(els.photoInput, 'gallery');
+  bindFileInput(els.videoInput, 'gallery');
+  bindFileInput(els.audioInput, 'file');
 
   els.micSelect.addEventListener('change', () => {
     state.settings.micDeviceId = els.micSelect.value;

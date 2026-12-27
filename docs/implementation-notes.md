@@ -830,3 +830,125 @@ GPU 1 untouched/free); 204 W per-card cap. Chrome
   `AudioContext.setSinkId` exists, Opus-over-WS/WebRTC and attachments are
   later beads (`.6`/`.7`/`.5`).
 
+---
+
+# Multimodal attachment pipeline foundation (`sw-0jb.5`, 2026-12-27)
+
+Photos, short videos, and short audio clips can now be picked/captured in the
+SPA, uploaded to the hub's local content-addressed store, shown as rich
+message blocks in the conversation, and referenced by attachment id in turn
+events and the event log. Actual vision/agent consumption of attachment
+bytes is intentionally a follow-up; nothing is sent to external model
+services.
+
+## Hub HTTP/store
+
+- **`POST /api/attachments`** (same origin; loopback/Tailscale only):
+  `multipart/form-data` with required `file` part plus optional `thumbnail`
+  file part and text fields `source`, `width`, `height`, `duration_ms`; or a
+  raw body where `Content-Type` is the media MIME and `X-Filename` supplies
+  the display name. `Content-Length` is required (`411 length_required`) and
+  the body read is timeout/bounded; per-file size is
+  `web.max_attachment_bytes` (`413 too_large`), thumbnail limit 1 MiB. Returns
+  `201` with `{id, kind, mime, size, sha256, filename, source, created_at_ms,
+  width?, height?, duration_ms?, url, thumbnail_url?}`.
+- **Allow-list / normalization** (`attachments::classify_media`):
+  - images: `image/jpeg`, `image/png`, `image/webp`, `image/heic`,
+    `image/heif`;
+  - video: `video/mp4`, `video/webm`, `video/quicktime`;
+  - audio: `audio/wav`, `audio/mpeg`, `audio/mp4` (m4a), `audio/ogg`,
+    `audio/opus`, `audio/webm`;
+  - empty/`application/octet-stream` MIME falls back to filename extension;
+    SVG/PDF/other types are rejected with `415 unsupported_media_type`.
+    Thumbnails are `image/jpeg`/`png`/`webp` only.
+- **Store** (`crates/web/src/attachments.rs`, `AttachmentStore`):
+  `<state_dir>/attachments/<id>/` where `<id>` is the lowercase SHA-256 hex of
+  the original bytes (content-addressed; identical bytes dedup to one id),
+  containing `original`, optional `thumbnail`, and `metadata.json` (atomic
+  write). Display filenames are sanitized (path components/control chars
+  stripped, bounded) and are never used as filesystem paths; ids are strict
+  64-hex validated so traversal ids return 404. `AttachmentStore::resolve(id)`
+  returns `metadata + bytes + optional thumbnail` for future agent/vision
+  resolvers; `list()` and `purge_expired(retention_days, now_ms)` implement
+  retention (`web.attachment_retention_days`, default `None` = keep local
+  until manual cleanup). Upload calls purge when configured.
+- **Serving:** `GET /api/attachments/<id>` returns original bytes with the
+  stored MIME and immutable private cache headers; `GET
+  /api/attachments/<id>/metadata` returns the metadata JSON; `GET
+  /api/attachments/<id>/thumbnail` returns the optional client thumbnail
+  (sniffed `image/jpeg`/`png`/`webp`). Responses carry `nosniff`, CSP, and
+  referrer policy; no server-side transcoding in v0.
+- **Limits/privacy:** WebConfig adds `max_attachment_turn_bytes = 50 MiB`
+  (>= `max_attachment_bytes`), `max_attachments_per_turn = 4` (1..=16), and
+  `attachment_retention_days: Option<u64>`; payload/limits are validated in
+  `WebConfig::validation_errors` and returned in the `welcome.limits` object.
+  The store stays under the hub state dir; the SPA fetches same-origin URLs
+  only; no cloud/upload credentials or third-party endpoints are involved.
+- **Turn protocol:** `ptt.down` and `text.send` accept optional
+  `attachments: [id | {id}]` (deduped, validated against the store and
+  per-turn count/byte limits). Hub emits `attachment.added {turn_id,
+  generation, attachments: [...]}` when a turn carries attachments and
+  includes the metadata array on `transcript`; event-log records
+  `attachment.added`, `web.turn`, and `web.transcript` include
+  `attachment_ids` (plus metadata on `attachment.added`). Errors:
+  `attachment_not_found`, `too_many_attachments`, `attachments_too_large`,
+  `bad_attachments`, `attachments_unavailable`, `attachment_store_error`.
+  Attachments are recorded on the user/turn metadata only; chat/vision
+  forwarding is a follow-up.
+
+## SPA
+
+- The attachment button opens a drawer with **Camera photo** (`accept=image/*
+  capture=environment`), **Gallery / Photo** (`accept=image/*` multiple),
+  **Short video** (`accept=video/*`), and **Audio clip / File**
+  (`accept=audio/*` multiple), backed by hidden file inputs.
+- On selection the browser generates client-side previews/metadata where
+  possible: image load + canvas JPEG thumbnail (320 px max side) + natural
+  dimensions; video metadata + canvas poster frame + duration/dimensions;
+  audio duration; then uploads via `FormData` (`file`, optional `thumbnail`,
+  `source`, `width`, `height`, `duration_ms`) with a pending chip showing
+  thumbnail/poster, name, size, uploading/error/ready state, and remove.
+  Failed uploads show the server error and block sending until removed;
+  in-flight uploads block PTT/send with a hint. Up to 4 pending attachments
+  are shown at once.
+- Pending ready attachments are carried on the next PTT (`ptt.down`) or
+  typed send (`text.send`). `attachment.added` creates the user message with
+  image thumbnail (tap -> lightbox), inline `<video controls>` player, and
+  audio clip chip; `transcript` fills in the text alongside them. If a turn
+  fails/discards before a transcript (e.g. no speech, silence, too short,
+  interrupt while listening), attachment-only messages are removed and the
+  attachments return to the composer pending tray for retry. New chat clears
+  pending attachments; page history retains completed turns.
+- Chat/vision models do not consume attachment bytes yet (the POC companion
+  only receives the transcript text); this is documented in the UI drawer
+  and is a follow-up once a vision/LLM path is chosen.
+
+## Tests / live validation
+
+- `crates/web/src/attachments.rs` unit tests cover MIME/extension
+  classification, SHA-256/id validation, multipart parsing (file, thumbnail,
+  metadata fields, oversize, missing file), store put/resolve/dedup/metadata
+  persistence/path-traversal rejection/unsupported type, and retention purge.
+- `crates/web/tests/web.rs` adds HTTP upload/SHA/size/415/413/411/thumbnail
+  serving tests and a WebSocket test proving uploaded attachments appear in
+  `attachment.added`, `transcript.attachments`, `web.turn.attachment_ids`,
+  `web.transcript.attachment_ids`, and that invalid / too-many / over-budget
+  attachment lists are rejected.
+- Live headless Chrome (390×844, fake mic) against `media-hub serve` + GPU 0
+  Granite/Qwen3-TTS/OpenCode: attachment drawer offered all four enabled
+  actions; `DOM.setFileInputFiles` uploaded `sample-photo.jpg` (640×480,
+  JPEG thumbnail), `sample-video.webm` (2.0 s, poster thumbnail), and
+  `sample-audio.wav` (2.0 s) as pending chips (`status=ready`). Typed turn
+  "Look at these attachments." showed one user bubble with image thumbnail,
+  inline video, and audio chip plus text; companion replied with a held card
+  (no attachment vision awareness) and TTS audio clip; 0 browser errors.
+  A follow-up PTT turn with the photo attached produced `You:
+  "Mm-hmm Oh."` + image thumbnail + companion audio clip. Event log showed
+  `attachment.added`, `web.turn`/`web.transcript` with three/one
+  `attachment_ids`; store metadata confirmed `sample-photo.jpg` image/jpeg
+  21,039 B (thumbnail), `sample-video.webm` video/webm 22,070 B (thumbnail),
+  `sample-audio.wav` audio/wav 96,078 B. Screenshot:
+  `.tmp/poc-voice-web/web-attachments-live.png` (untracked). Android Chrome
+  physical-device selection/capture remains part of `sw-0jb.8` (phone was
+  offline on the tailnet).
+

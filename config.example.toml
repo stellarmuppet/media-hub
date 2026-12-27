@@ -95,5 +95,8 @@ record_raw_audio = false
 enabled = false
 listen = "127.0.0.1:8787"
 surface_id = "web"
-max_input_bytes = 8388608        # buffered PCM16 per PTT turn (8 MiB)
-max_attachment_bytes = 26214400  # reserved upload limit (25 MiB; sw-0jb.5)
+max_input_bytes = 8388608             # buffered PCM16 per PTT turn (8 MiB)
+max_attachment_bytes = 26214400       # per uploaded attachment (25 MiB)
+max_attachment_turn_bytes = 52428800  # total attachment bytes referenced per turn (50 MiB)
+max_attachments_per_turn = 4          # attachments per turn (1..=16)
+# attachment_retention_days = 14      # None = keep local until manual cleanup

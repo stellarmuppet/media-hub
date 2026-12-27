@@ -12,7 +12,8 @@ use media_hub_voice::{
     AsrEngine, AsrResult, CancelToken, ChatEngine, ChatResult, SpeechSettings, TtsEngine,
     VoicePipeline,
 };
-use media_hub_web::{EventSink, PipelineFactory, WebConfig, WebRuntime};
+use media_hub_web::attachments::sha256_hex;
+use media_hub_web::{AttachmentStore, EventSink, PipelineFactory, WebConfig, WebRuntime};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -238,6 +239,8 @@ struct TestServer {
     shutdown: watch::Sender<bool>,
     task: JoinHandle<()>,
     sink: Arc<RecordingSink>,
+    store: Arc<AttachmentStore>,
+    _tmp: tempfile::TempDir,
 }
 
 impl TestServer {
@@ -254,26 +257,29 @@ fn web_config(max_input_bytes: usize) -> WebConfig {
         surface_id: "web".to_owned(),
         max_input_bytes,
         max_attachment_bytes: 1024 * 1024,
+        max_attachment_turn_bytes: 2 * 1024 * 1024,
+        max_attachments_per_turn: 4,
+        attachment_retention_days: None,
     }
 }
 
-async fn start_server(
-    max_input_bytes: usize,
+async fn start_server_config(
+    config: WebConfig,
     asr: Arc<FakeAsr>,
     chat: Arc<FakeChat>,
     tts: Arc<FakeTts>,
 ) -> TestServer {
+    let tmp = tempfile::tempdir().unwrap();
     let sink = Arc::new(RecordingSink::default());
     let factory = Arc::new(FakeFactory {
         asr: asr.clone(),
         chat: chat.clone(),
         tts: tts.clone(),
     });
-    let runtime = Arc::new(WebRuntime::new(
-        web_config(max_input_bytes),
-        factory,
-        Some(sink.clone()),
-    ));
+    let store = Arc::new(AttachmentStore::new(tmp.path().join("attachments")));
+    let runtime = Arc::new(
+        WebRuntime::new(config, factory, Some(sink.clone())).with_attachment_store(store.clone()),
+    );
     let listener = media_hub_web::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (shutdown, rx) = watch::channel(false);
@@ -288,7 +294,18 @@ async fn start_server(
         shutdown,
         task,
         sink,
+        store,
+        _tmp: tmp,
     }
+}
+
+async fn start_server(
+    max_input_bytes: usize,
+    asr: Arc<FakeAsr>,
+    chat: Arc<FakeChat>,
+    tts: Arc<FakeTts>,
+) -> TestServer {
+    start_server_config(web_config(max_input_bytes), asr, chat, tts).await
 }
 
 async fn http_request(addr: SocketAddr, method: &str, path: &str) -> (u16, String, String) {
@@ -313,6 +330,85 @@ async fn http_request(addr: SocketAddr, method: &str, path: &str) -> (u16, Strin
         .parse::<u16>()
         .unwrap();
     (status, head.to_ascii_lowercase(), body.to_owned())
+}
+
+async fn http_request_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n");
+    let mut has_length = false;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            has_length = true;
+        }
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if !has_length {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut buffer = Vec::new();
+    stream.read_to_end(&mut buffer).await.unwrap();
+    let split = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("http response separator");
+    let head = String::from_utf8_lossy(&buffer[..split]).to_string();
+    let body = buffer[split + 4..].to_vec();
+    let status = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    (status, head.to_ascii_lowercase(), body)
+}
+
+fn multipart_body(
+    boundary: &str,
+    file: &[u8],
+    filename: &str,
+    mime: &str,
+    thumbnail: Option<(&[u8], &str)>,
+    fields: &[(&str, &str)],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(file);
+    if let Some((thumb, thumb_mime)) = thumbnail {
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"thumbnail\"; filename=\"thumb.jpg\"\r\nContent-Type: {thumb_mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(thumb);
+    }
+    for (name, value) in fields {
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
 }
 
 type Ws = WebSocketStream<TcpStream>;
@@ -462,9 +558,9 @@ async fn static_assets_healthz_and_attachment_stub() {
     assert_eq!(health["protocol"], "mh.surface.v1");
 
     let (status, _, body) = http_request(server.addr, "POST", "/api/attachments").await;
-    assert_eq!(status, 501);
-    let stub: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(stub["error"], "not_implemented");
+    assert_eq!(status, 400);
+    let empty_upload: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(empty_upload["error"], "empty_file");
 
     let (status, _, body) = http_request(server.addr, "GET", "/missing.js").await;
     assert_eq!(status, 404);
@@ -883,6 +979,380 @@ async fn ws_malformed_events_limits_new_and_handshake_errors() {
     let err = recv_json(&mut bad_codec).await;
     assert_eq!(err["code"], "codec_unsupported");
     assert_eq!(err["fatal"], true);
+
+    server.stop().await;
+}
+
+async fn upload_raw(addr: SocketAddr, mime: &str, filename: &str, body: &[u8]) -> Value {
+    let (status, head, response) = http_request_raw(
+        addr,
+        "POST",
+        "/api/attachments",
+        &[("Content-Type", mime), ("X-Filename", filename)],
+        body,
+    )
+    .await;
+    assert_eq!(
+        status,
+        201,
+        "upload failed: {head} {}",
+        String::from_utf8_lossy(&response)
+    );
+    serde_json::from_slice(&response).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_attachment_upload_store_serving_and_validation() {
+    let mut config = web_config(8 * 1024 * 1024);
+    config.max_attachment_bytes = 64;
+    config.max_attachment_turn_bytes = 128;
+    config.max_attachments_per_turn = 2;
+    let server = start_server_config(
+        config,
+        Arc::new(FakeAsr::new("unused")),
+        Arc::new(FakeChat::new(&["unused"])),
+        Arc::new(FakeTts::new(&[&[0, 0]])),
+    )
+    .await;
+
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(b"fake-png-image-bytes");
+    let thumb = b"\xff\xd8\xffthumb-jpeg";
+    let boundary = "----media-hub-test";
+    let body = multipart_body(
+        boundary,
+        &png,
+        "photo.png",
+        "image/png",
+        Some((thumb, "image/jpeg")),
+        &[("width", "640"), ("height", "480"), ("source", "camera")],
+    );
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let (status, head, response) = http_request_raw(
+        server.addr,
+        "POST",
+        "/api/attachments",
+        &[("Content-Type", content_type.as_str())],
+        &body,
+    )
+    .await;
+    assert_eq!(status, 201, "{head} {}", String::from_utf8_lossy(&response));
+    let info: Value = serde_json::from_slice(&response).unwrap();
+    let id = sha256_hex(&png);
+    assert_eq!(info["id"], id);
+    assert_eq!(info["sha256"], id);
+    assert_eq!(info["kind"], "image");
+    assert_eq!(info["mime"], "image/png");
+    assert_eq!(info["size"], png.len());
+    assert_eq!(info["filename"], "photo.png");
+    assert_eq!(info["source"], "camera");
+    assert_eq!(info["width"], 640);
+    assert_eq!(info["height"], 480);
+    assert_eq!(info["url"], format!("/api/attachments/{id}"));
+    assert_eq!(
+        info["thumbnail_url"],
+        format!("/api/attachments/{id}/thumbnail")
+    );
+    assert!(server.store.root().join(&id).join("metadata.json").exists());
+    let resolved = server.store.resolve(&id).unwrap().unwrap();
+    assert_eq!(resolved.bytes, png);
+    assert_eq!(resolved.thumbnail.as_deref(), Some(thumb.as_slice()));
+
+    // Original bytes, metadata, and thumbnail are served from the same origin.
+    let (status, head, body) =
+        http_request_raw(server.addr, "GET", info["url"].as_str().unwrap(), &[], &[]).await;
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: image/png"), "{head}");
+    assert_eq!(body, png);
+    let (status, _, body) = http_request_raw(
+        server.addr,
+        "GET",
+        &format!("/api/attachments/{id}/metadata"),
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let metadata: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(metadata["id"], id);
+    assert_eq!(metadata["width"], 640);
+    let (status, head, body) = http_request_raw(
+        server.addr,
+        "GET",
+        info["thumbnail_url"].as_str().unwrap(),
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(head.contains("content-type: image/jpeg"), "{head}");
+    assert_eq!(body, thumb);
+    let (status, _, body) = http_request_raw(
+        server.addr,
+        "GET",
+        "/api/attachments/not-a-valid-id",
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(status, 404);
+    assert!(String::from_utf8_lossy(&body).contains("not_found"));
+
+    // Raw upload with Content-Type + X-Filename (audio WAV) and dedup.
+    let wav = b"RIFF\0\0\0\0WAVEfmt fake-audio-clip-data";
+    let audio_info = upload_raw(server.addr, "audio/wav", "clip.wav", wav).await;
+    assert_eq!(audio_info["kind"], "audio");
+    assert_eq!(audio_info["mime"], "audio/wav");
+    assert_eq!(audio_info["filename"], "clip.wav");
+    assert!(audio_info.get("thumbnail_url").is_none());
+    let audio_again = upload_raw(server.addr, "audio/wav", "clip.wav", wav).await;
+    assert_eq!(audio_again["id"], audio_info["id"]);
+    assert_eq!(server.store.list().unwrap().len(), 2);
+
+    // Unsupported MIME, oversize, and missing multipart file part.
+    let (status, _, response) = http_request_raw(
+        server.addr,
+        "POST",
+        "/api/attachments",
+        &[("Content-Type", "application/pdf")],
+        b"%PDF fake",
+    )
+    .await;
+    assert_eq!(status, 415);
+    assert!(String::from_utf8_lossy(&response).contains("unsupported_media_type"));
+
+    let oversize = vec![7u8; 65];
+    let (status, _, response) = http_request_raw(
+        server.addr,
+        "POST",
+        "/api/attachments",
+        &[("Content-Type", "image/png"), ("X-Filename", "big.png")],
+        &oversize,
+    )
+    .await;
+    assert_eq!(status, 413);
+    assert!(String::from_utf8_lossy(&response).contains("too_large"));
+
+    let missing = format!("--{boundary}--\r\n");
+    let (status, _, response) = http_request_raw(
+        server.addr,
+        "POST",
+        "/api/attachments",
+        &[("Content-Type", content_type.as_str())],
+        missing.as_bytes(),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(String::from_utf8_lossy(&response).contains("missing_file"));
+
+    // Content-Length is required for uploads.
+    let mut raw = TcpStream::connect(server.addr).await.unwrap();
+    raw.write_all(
+        b"POST /api/attachments HTTP/1.1\r\nHost: localhost\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n",
+    )
+    .await
+    .unwrap();
+    let mut response = Vec::new();
+    raw.read_to_end(&mut response).await.unwrap();
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 411"), "{text}");
+    assert!(text.contains("length_required"), "{text}");
+
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ws_turns_reference_uploaded_attachments_and_validate_limits() {
+    let mut config = web_config(8 * 1024 * 1024);
+    config.max_attachment_bytes = 128;
+    config.max_attachment_turn_bytes = 160;
+    config.max_attachments_per_turn = 2;
+    let asr = Arc::new(FakeAsr::new("describe it"));
+    let chat = Arc::new(FakeChat::new(&["Nice picture.", "Second reply."]));
+    let tts = Arc::new(FakeTts::new(&[&[1, 2]]));
+    let server = start_server_config(config, asr.clone(), chat.clone(), tts.clone()).await;
+
+    let mut small_png = b"\x89PNG\r\n\x1a\n".to_vec();
+    small_png.extend_from_slice(&[1u8; 32]);
+    let mut small_wav = b"RIFF\0\0\0\0WAVE".to_vec();
+    small_wav.extend_from_slice(&[2u8; 32]);
+    let mut big_png = b"\x89PNG\r\n\x1a\n".to_vec();
+    big_png.extend_from_slice(&[3u8; 92]);
+    let mut big_wav = b"RIFF\0\0\0\0WAVE".to_vec();
+    big_wav.extend_from_slice(&[4u8; 92]);
+    let info_image = upload_raw(server.addr, "image/png", "pic.png", &small_png).await;
+    let info_audio = upload_raw(server.addr, "audio/wav", "clip.wav", &small_wav).await;
+    let info_big_image = upload_raw(server.addr, "image/png", "big.png", &big_png).await;
+    let info_big_audio = upload_raw(server.addr, "audio/wav", "big.wav", &big_wav).await;
+    let image_id = info_image["id"].as_str().unwrap().to_owned();
+    let audio_id = info_audio["id"].as_str().unwrap().to_owned();
+    let big_image_id = info_big_image["id"].as_str().unwrap().to_owned();
+    let big_audio_id = info_big_audio["id"].as_str().unwrap().to_owned();
+
+    let mut ws = ws_connect(server.addr).await;
+    handshake(&mut ws).await;
+
+    // Voice turn: attachments on ptt.down are echoed in attachment.added and
+    // carried on the transcript/user turn.
+    send_json(
+        &mut ws,
+        json!({"type": "ptt.down", "attachments": [image_id]}),
+    )
+    .await;
+    let listening = recv_json(&mut ws).await;
+    assert_eq!(listening["type"], "state");
+    assert_eq!(listening["state"], "listening");
+    assert_eq!(listening["turn_id"], 1);
+    let generation = listening["generation"].as_u64().unwrap() as u32;
+    let added = recv_json(&mut ws).await;
+    assert_eq!(added["type"], "attachment.added");
+    assert_eq!(added["turn_id"], 1);
+    assert_eq!(added["generation"], generation);
+    assert_eq!(added["attachments"][0]["id"], image_id);
+    assert_eq!(added["attachments"][0]["kind"], "image");
+
+    let pcm = tone_pcm16(4_800);
+    send_binary(&mut ws, input_frame(generation, 0, &pcm)).await;
+    send_json(&mut ws, json!({"type": "ptt.up"})).await;
+    assert_eq!(recv_json(&mut ws).await["state"], "thinking");
+    let transcript = recv_json(&mut ws).await;
+    assert_eq!(transcript["type"], "transcript");
+    assert_eq!(transcript["text"], "describe it");
+    assert_eq!(transcript["attachments"][0]["id"], image_id);
+    assert_eq!(transcript["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(recv_json(&mut ws).await["type"], "response.text");
+    assert_eq!(recv_json(&mut ws).await["type"], "turn.timing");
+    assert_eq!(recv_json(&mut ws).await["state"], "speaking");
+    let audio = recv_binary(&mut ws).await;
+    assert_eq!(
+        SurfaceFrameHeader::decode(&audio).unwrap().generation,
+        generation
+    );
+    let final_timing = recv_json(&mut ws).await;
+    assert_eq!(final_timing["type"], "turn.timing");
+    assert_eq!(final_timing["final"], true);
+    send_json(
+        &mut ws,
+        json!({"type": "playback.done", "generation": generation, "frames_played": 1}),
+    )
+    .await;
+    assert_eq!(recv_json(&mut ws).await["state"], "idle");
+
+    // Typed turn with two attachments (one object form, one id form).
+    send_json(
+        &mut ws,
+        json!({
+            "type": "text.send",
+            "text": "look at these",
+            "attachments": [{"id": audio_id}, image_id]
+        }),
+    )
+    .await;
+    let thinking = recv_json(&mut ws).await;
+    assert_eq!(thinking["type"], "state");
+    assert_eq!(thinking["state"], "thinking");
+    assert_eq!(thinking["turn_id"], 2);
+    let added = recv_json(&mut ws).await;
+    assert_eq!(added["type"], "attachment.added");
+    assert_eq!(added["turn_id"], 2);
+    assert_eq!(added["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(added["attachments"][0]["id"], audio_id);
+    assert_eq!(added["attachments"][1]["id"], image_id);
+    let transcript = recv_json(&mut ws).await;
+    assert_eq!(transcript["type"], "transcript");
+    assert_eq!(transcript["source"], "text");
+    assert_eq!(transcript["text"], "look at these");
+    assert_eq!(transcript["attachments"].as_array().unwrap().len(), 2);
+    assert_eq!(recv_json(&mut ws).await["type"], "response.text");
+    assert_eq!(recv_json(&mut ws).await["type"], "turn.timing");
+    let speaking = recv_json(&mut ws).await;
+    assert_eq!(speaking["state"], "speaking");
+    let generation2 = speaking["generation"].as_u64().unwrap() as u32;
+    let _audio = recv_binary(&mut ws).await;
+    let final2 = recv_json(&mut ws).await;
+    assert_eq!(final2["final"], true);
+    send_json(
+        &mut ws,
+        json!({"type": "playback.done", "generation": generation2, "frames_played": 1}),
+    )
+    .await;
+    assert_eq!(recv_json(&mut ws).await["state"], "idle");
+
+    // Invalid / too many / over-budget attachment lists are rejected before
+    // starting a turn.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "text.send",
+            "text": "bad",
+            "attachments": ["0000000000000000000000000000000000000000000000000000000000000000"]
+        }),
+    )
+    .await;
+    assert_eq!(recv_json(&mut ws).await["code"], "attachment_not_found");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "text.send",
+            "text": "too many",
+            "attachments": [image_id, audio_id, image_id]
+        }),
+    )
+    .await;
+    assert_eq!(recv_json(&mut ws).await["code"], "too_many_attachments");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "text.send",
+            "text": "too big in total",
+            "attachments": [big_image_id, big_audio_id]
+        }),
+    )
+    .await;
+    assert_eq!(recv_json(&mut ws).await["code"], "attachments_too_large");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "ptt.down",
+            "attachments": ["0000000000000000000000000000000000000000000000000000000000000000"]
+        }),
+    )
+    .await;
+    assert_eq!(recv_json(&mut ws).await["code"], "attachment_not_found");
+
+    {
+        let events = server.sink.events.lock().unwrap();
+        let attachment_events: Vec<_> = events
+            .iter()
+            .filter(|(kind, _, _)| kind == "attachment.added")
+            .collect();
+        assert_eq!(attachment_events.len(), 2);
+        let transcript_event = events
+            .iter()
+            .find(|(kind, _, payload)| {
+                kind == "web.transcript"
+                    && payload["turn_id"] == 1
+                    && payload["attachment_ids"][0] == image_id
+            })
+            .expect("web.transcript records attachment_ids for the voice turn");
+        assert_eq!(
+            transcript_event.2["attachment_ids"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let turn_event = events
+            .iter()
+            .find(|(kind, _, payload)| {
+                kind == "web.turn" && payload["turn_id"] == 2 && payload["input"] == "text"
+            })
+            .expect("web.turn records attachment_ids for the text turn");
+        assert_eq!(turn_event.2["attachment_ids"].as_array().unwrap().len(), 2);
+    }
 
     server.stop().await;
 }

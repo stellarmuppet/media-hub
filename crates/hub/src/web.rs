@@ -8,7 +8,7 @@ use crate::service::Service;
 use media_hub_models::RoleRegistry;
 use media_hub_protocol::SessionId;
 use media_hub_voice::{SpeechSettings, VoiceOptions, VoicePipeline};
-use media_hub_web::{EventSink, PipelineFactory, WebConfig, WebRuntime};
+use media_hub_web::{AttachmentStore, EventSink, PipelineFactory, WebConfig, WebRuntime};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,7 +61,10 @@ pub fn runtime_for(
         state_dir: paths.state_dir.clone(),
     });
     let events: Arc<dyn EventSink> = service.clone();
+    let attachments = Arc::new(AttachmentStore::new(paths.state_dir.join("attachments")));
     Arc::new(
-        WebRuntime::new(web_config.clone(), factory, Some(events)).with_companion_name("Companion"),
+        WebRuntime::new(web_config.clone(), factory, Some(events))
+            .with_attachment_store(attachments)
+            .with_companion_name("Companion"),
     )
 }

@@ -89,8 +89,12 @@ tailscale serve --bg --https=443 http://127.0.0.1:8787
 The SPA has toggle push-to-talk with mic/playback waveforms, chat transcript
 with audio/image/video content blocks, held-reply offer card, compact timings,
 settings (mic/speaker/volume/mute/echo-NS-AGC/PTT mode), PWA manifest/icons,
-and typed-text fallback. WebSocket + 24 kHz mono PCM16 via Web Audio is v0;
-Opus-over-WS, attachment uploads, and the deferred WebRTC spike follow.
+typed-text fallback, and a multimodal attachment drawer (camera/gallery
+photo, short video, audio/file) that uploads to the hub's local
+content-addressed store and attaches media to the next PTT or typed turn.
+WebSocket + 24 kHz mono PCM16 via Web Audio is v0; Opus-over-WS and the
+deferred WebRTC spike follow. Attachment bytes are stored and referenced but
+not yet forwarded to chat/vision models.
 
 ## Workspace
 

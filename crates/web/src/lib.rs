@@ -8,8 +8,13 @@
 //! [`WebRuntime`].
 
 pub mod assets;
+pub mod attachments;
 mod http;
 mod session;
+
+pub use attachments::{
+    AttachmentInfo, AttachmentStore, AttachmentStoreError, NewAttachment, ResolvedAttachment,
+};
 
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -24,6 +29,8 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 pub const DEFAULT_SURFACE_ID: &str = "web";
 pub const DEFAULT_MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+pub const DEFAULT_MAX_ATTACHMENT_TURN_BYTES: u64 = 50 * 1024 * 1024;
+pub const DEFAULT_MAX_ATTACHMENTS_PER_TURN: usize = 4;
 
 /// `[web]` configuration section. Loopback only; TLS is terminated by
 /// Tailscale Serve (or another local reverse proxy) in v0.
@@ -35,8 +42,15 @@ pub struct WebConfig {
     pub surface_id: String,
     /// Maximum buffered PCM16 input bytes per PTT turn.
     pub max_input_bytes: usize,
-    /// Reserved upload limit for the attachment pipeline (`sw-0jb.5`).
+    /// Maximum bytes for one uploaded attachment.
     pub max_attachment_bytes: u64,
+    /// Maximum total attachment bytes referenced by one turn.
+    pub max_attachment_turn_bytes: u64,
+    /// Maximum number of attachments referenced by one turn.
+    pub max_attachments_per_turn: usize,
+    /// Local-only retention for stored attachments; `None` keeps them until
+    /// deleted manually (nothing is uploaded to cloud services).
+    pub attachment_retention_days: Option<u64>,
 }
 
 impl Default for WebConfig {
@@ -47,6 +61,9 @@ impl Default for WebConfig {
             surface_id: DEFAULT_SURFACE_ID.to_owned(),
             max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
             max_attachment_bytes: DEFAULT_MAX_ATTACHMENT_BYTES,
+            max_attachment_turn_bytes: DEFAULT_MAX_ATTACHMENT_TURN_BYTES,
+            max_attachments_per_turn: DEFAULT_MAX_ATTACHMENTS_PER_TURN,
+            attachment_retention_days: None,
         }
     }
 }
@@ -81,6 +98,21 @@ impl WebConfig {
         if self.max_attachment_bytes == 0 || self.max_attachment_bytes > 512 * 1024 * 1024 {
             errors.push("web.max_attachment_bytes must be within 1..=536870912".to_owned());
         }
+        if self.max_attachment_turn_bytes == 0 || self.max_attachment_turn_bytes > 512 * 1024 * 1024
+        {
+            errors.push("web.max_attachment_turn_bytes must be within 1..=536870912".to_owned());
+        }
+        if self.max_attachment_turn_bytes < self.max_attachment_bytes {
+            errors.push(
+                "web.max_attachment_turn_bytes must be >= web.max_attachment_bytes".to_owned(),
+            );
+        }
+        if self.max_attachments_per_turn == 0 || self.max_attachments_per_turn > 16 {
+            errors.push("web.max_attachments_per_turn must be within 1..=16".to_owned());
+        }
+        if self.attachment_retention_days == Some(0) {
+            errors.push("web.attachment_retention_days must be >= 1 when set".to_owned());
+        }
         errors
     }
 
@@ -108,6 +140,7 @@ pub struct WebRuntime {
     pub config: WebConfig,
     pub pipeline_factory: Arc<dyn PipelineFactory>,
     pub events: Option<Arc<dyn EventSink>>,
+    pub attachments: Option<Arc<AttachmentStore>>,
     pub companion_name: String,
 }
 
@@ -121,8 +154,14 @@ impl WebRuntime {
             config,
             pipeline_factory,
             events,
+            attachments: None,
             companion_name: "Companion".to_owned(),
         }
+    }
+
+    pub fn with_attachment_store(mut self, store: Arc<AttachmentStore>) -> Self {
+        self.attachments = Some(store);
+        self
     }
 
     pub fn with_companion_name(mut self, name: impl Into<String>) -> Self {
@@ -205,9 +244,15 @@ mod tests {
         bad.surface_id = "  ".to_owned();
         bad.max_input_bytes = 10;
         bad.max_attachment_bytes = 0;
+        bad.max_attachment_turn_bytes = 0;
+        bad.max_attachments_per_turn = 0;
+        bad.attachment_retention_days = Some(0);
         let errors = bad.validation_errors().join("; ");
         assert!(errors.contains("surface_id"), "{errors}");
         assert!(errors.contains("max_input_bytes"), "{errors}");
         assert!(errors.contains("max_attachment_bytes"), "{errors}");
+        assert!(errors.contains("max_attachment_turn_bytes"), "{errors}");
+        assert!(errors.contains("max_attachments_per_turn"), "{errors}");
+        assert!(errors.contains("attachment_retention_days"), "{errors}");
     }
 }

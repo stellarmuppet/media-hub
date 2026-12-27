@@ -42,6 +42,7 @@ pub const KIND_WEB_OUTPUT_CANCEL: &str = "web.output.cancel";
 pub const KIND_WEB_ERROR: &str = "web.error";
 pub const KIND_WEB_PLAYBACK_DONE: &str = "web.playback.done";
 pub const KIND_WEB_CONVERSATION_RESET: &str = "web.conversation.reset";
+pub const KIND_ATTACHMENT_ADDED: &str = "attachment.added";
 
 /// One typed event in the hub event log and on the `event` notification stream.
 ///

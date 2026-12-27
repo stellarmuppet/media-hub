@@ -53,6 +53,7 @@
     </section>
 
     <footer id="composer" class="composer">
+      <div id="pending-attachments" class="pending-attachments hidden" aria-label="Attachments for next turn"></div>
       <div class="composer-row">
         <button id="attach-btn" class="round-btn" type="button" aria-label="Add an attachment" aria-haspopup="dialog">+</button>
         <button id="ptt-btn" class="ptt-btn" type="button" aria-label="Tap to talk" aria-pressed="false">
@@ -149,11 +150,12 @@
     </div>
     <div class="sheet-body">
       <div class="attachment-grid">
-        <button class="attachment-choice" type="button" data-attachment-kind="photo" disabled>Photo / Camera</button>
-        <button class="attachment-choice" type="button" data-attachment-kind="video" disabled>Short video</button>
-        <button class="attachment-choice" type="button" data-attachment-kind="audio" disabled>Audio clip / File</button>
+        <button class="attachment-choice" type="button" data-attachment-target="camera-input">Camera photo</button>
+        <button class="attachment-choice" type="button" data-attachment-target="photo-input">Gallery / Photo</button>
+        <button class="attachment-choice" type="button" data-attachment-target="video-input">Short video</button>
+        <button class="attachment-choice" type="button" data-attachment-target="audio-input">Audio clip / File</button>
       </div>
-      <p class="field-note">Attachment uploads (photos, short video, short audio) are scaffolded and will be wired in the attachment pipeline step.</p>
+      <p class="field-note">Uploads go only to this hub's local attachment store (max 25 MiB each, up to 4 per turn). Vision/agent consumption of attachments is a follow-up.</p>
     </div>
   </aside>
 
@@ -163,6 +165,11 @@
   </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <input id="camera-input" class="file-input-hidden" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+  <input id="photo-input" class="file-input-hidden" type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+  <input id="video-input" class="file-input-hidden" type="file" accept="video/*" tabindex="-1" aria-hidden="true">
+  <input id="audio-input" class="file-input-hidden" type="file" accept="audio/*" multiple tabindex="-1" aria-hidden="true">
 
   <script type="module" src="/app.js"></script>
 </body>

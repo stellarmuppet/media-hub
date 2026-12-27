@@ -3,6 +3,7 @@
 //! framing, shared `VoicePipeline` turns, generations/cancel, and graceful
 //! close.
 
+use crate::attachments::AttachmentInfo;
 use crate::http::PrefixedStream;
 use crate::WebRuntime;
 use futures_util::stream::SplitSink;
@@ -64,6 +65,7 @@ struct Listening {
     started: Instant,
     pcm: Vec<u8>,
     frames_24k: u64,
+    attachments: Vec<AttachmentInfo>,
 }
 
 struct ActiveTurn {
@@ -89,10 +91,17 @@ struct ActiveTurn {
     tts_done: bool,
     playback_done_received: bool,
     playback_deadline: Option<Instant>,
+    attachments: Vec<AttachmentInfo>,
 }
 
 impl ActiveTurn {
-    fn new(turn_id: u64, generation: u32, record_ms: f64, anchor: Instant) -> Self {
+    fn new(
+        turn_id: u64,
+        generation: u32,
+        record_ms: f64,
+        anchor: Instant,
+        attachments: Vec<AttachmentInfo>,
+    ) -> Self {
         Self {
             turn_id,
             generation,
@@ -116,6 +125,7 @@ impl ActiveTurn {
             tts_done: false,
             playback_done_received: false,
             playback_deadline: None,
+            attachments,
         }
     }
 
@@ -166,6 +176,20 @@ enum TurnJob {
         filename: &'static str,
     },
     Text(String),
+}
+
+struct InputError {
+    code: &'static str,
+    message: String,
+}
+
+impl InputError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
 }
 
 struct Session {
@@ -273,6 +297,135 @@ impl Session {
     fn allocate_turn(&mut self) -> u64 {
         self.next_turn_id += 1;
         self.next_turn_id
+    }
+
+    /// Validate optional `attachments` on `ptt.down` / `text.send`: a bounded
+    /// list of uploaded attachment ids (or metadata objects with an `id`).
+    fn resolve_attachments(
+        &self,
+        obj: &Map<String, Value>,
+    ) -> Result<Vec<AttachmentInfo>, InputError> {
+        let raw = match obj.get("attachments") {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(items)) => items,
+            Some(_) => {
+                return Err(InputError::new(
+                    "bad_attachments",
+                    "attachments must be an array of attachment ids",
+                ));
+            }
+        };
+        if raw.len() > self.runtime.config.max_attachments_per_turn {
+            return Err(InputError::new(
+                "too_many_attachments",
+                format!(
+                    "at most {} attachments are allowed per turn",
+                    self.runtime.config.max_attachments_per_turn
+                ),
+            ));
+        }
+        let mut ids = Vec::new();
+        for item in raw {
+            let id = match item {
+                Value::String(id) => id.trim().to_owned(),
+                Value::Object(map) => map
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_owned(),
+                _ => {
+                    return Err(InputError::new(
+                        "bad_attachments",
+                        "attachments entries must be ids or objects with an id",
+                    ));
+                }
+            };
+            if id.is_empty() {
+                return Err(InputError::new(
+                    "bad_attachments",
+                    "attachment id must not be empty",
+                ));
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(store) = &self.runtime.attachments else {
+            return Err(InputError::new(
+                "attachments_unavailable",
+                "attachment store is not configured in this hub runtime",
+            ));
+        };
+        let mut attachments = Vec::with_capacity(ids.len());
+        let mut total_bytes = 0u64;
+        for id in ids {
+            match store.get_metadata(&id) {
+                Ok(Some(info)) => {
+                    total_bytes = total_bytes.saturating_add(info.size);
+                    attachments.push(info);
+                }
+                Ok(None) => {
+                    return Err(InputError::new(
+                        "attachment_not_found",
+                        format!("attachment '{id}' was not found"),
+                    ));
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "attachment lookup failed");
+                    return Err(InputError::new(
+                        "attachment_store_error",
+                        "failed to read attachment metadata",
+                    ));
+                }
+            }
+        }
+        if total_bytes > self.runtime.config.max_attachment_turn_bytes {
+            return Err(InputError::new(
+                "attachments_too_large",
+                format!(
+                    "attachments exceed the {}-byte per-turn limit",
+                    self.runtime.config.max_attachment_turn_bytes
+                ),
+            ));
+        }
+        Ok(attachments)
+    }
+
+    async fn emit_attachment_added<S>(
+        &mut self,
+        sink: &mut SplitSink<WebSocketStream<S>, Message>,
+        turn_id: u64,
+        generation: u32,
+        attachments: &[AttachmentInfo],
+    ) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        if attachments.is_empty() {
+            return Ok(());
+        }
+        self.record(
+            "attachment.added",
+            json!({
+                "turn_id": turn_id,
+                "generation": generation,
+                "attachments": attachments,
+            }),
+        );
+        send_json(
+            sink,
+            &json!({
+                "type": "attachment.added",
+                "turn_id": turn_id,
+                "generation": generation,
+                "attachments": attachments,
+            }),
+        )
+        .await
     }
 
     async fn run<S>(
@@ -429,7 +582,7 @@ impl Session {
 
         match event_type {
             "hello" => self.handle_hello(sink, obj).await,
-            "ptt.down" => self.handle_ptt_down(sink).await,
+            "ptt.down" => self.handle_ptt_down(sink, obj).await,
             "ptt.up" => self.handle_ptt_up(sink).await,
             "interrupt" => self.handle_interrupt(sink).await,
             "playback.done" => self.handle_playback_done(sink, obj).await,
@@ -585,7 +738,12 @@ impl Session {
             "input": {"sample_rate": SAMPLE_RATE, "channels": 1, "format": "pcm16"},
             "output": {"sample_rate": SAMPLE_RATE, "channels": 1, "format": "pcm16"},
             "companion": self.runtime.companion_name,
-            "limits": {"max_input_bytes": self.runtime.config.max_input_bytes},
+            "limits": {
+                "max_input_bytes": self.runtime.config.max_input_bytes,
+                "max_attachment_bytes": self.runtime.config.max_attachment_bytes,
+                "max_attachment_turn_bytes": self.runtime.config.max_attachment_turn_bytes,
+                "max_attachments_per_turn": self.runtime.config.max_attachments_per_turn,
+            },
         });
         send_json(sink, &welcome).await
     }
@@ -593,10 +751,25 @@ impl Session {
     async fn handle_ptt_down<S>(
         &mut self,
         sink: &mut SplitSink<WebSocketStream<S>, Message>,
+        obj: &Map<String, Value>,
     ) -> io::Result<()>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
+        let attachments = match self.resolve_attachments(obj) {
+            Ok(attachments) => attachments,
+            Err(err) => {
+                return send_error(
+                    sink,
+                    err.code,
+                    &err.message,
+                    None,
+                    Some(self.generation),
+                    false,
+                )
+                .await;
+            }
+        };
         let was_speaking = self.status == Status::Speaking;
         if let Some(active) = self.active.take() {
             active.cancel.cancel();
@@ -621,9 +794,12 @@ impl Session {
             started: Instant::now(),
             pcm: Vec::new(),
             frames_24k: 0,
+            attachments: attachments.clone(),
         });
         self.status = Status::Listening;
-        send_state(sink, "listening", new_generation, Some(turn_id)).await
+        send_state(sink, "listening", new_generation, Some(turn_id)).await?;
+        self.emit_attachment_added(sink, turn_id, new_generation, &attachments)
+            .await
     }
 
     async fn handle_ptt_up<S>(
@@ -701,11 +877,17 @@ impl Session {
         };
         let wav = pcm16_mono_to_wav(&listening.pcm, SAMPLE_RATE);
         let record_ms = listening.started.elapsed().as_secs_f64() * 1000.0;
+        let attachment_ids: Vec<&str> = listening
+            .attachments
+            .iter()
+            .map(|attachment| attachment.id.as_str())
+            .collect();
         let active = ActiveTurn::new(
             listening.turn_id,
             listening.generation,
             record_ms,
             Instant::now(),
+            listening.attachments.clone(),
         );
         let cancel = active.cancel.clone();
         self.active = Some(active);
@@ -720,6 +902,7 @@ impl Session {
                 "frames": listening.frames_24k,
                 "bytes": listening.pcm.len(),
                 "peak_dbfs": peak_db,
+                "attachment_ids": attachment_ids,
             }),
         );
         spawn_turn_worker(
@@ -779,6 +962,20 @@ impl Session {
             )
             .await;
         }
+        let attachments = match self.resolve_attachments(obj) {
+            Ok(attachments) => attachments,
+            Err(err) => {
+                return send_error(
+                    sink,
+                    err.code,
+                    &err.message,
+                    None,
+                    Some(self.generation),
+                    false,
+                )
+                .await;
+            }
+        };
         let Some(pipeline) = self.pipeline.clone() else {
             return send_error(
                 sink,
@@ -808,7 +1005,17 @@ impl Session {
             );
         }
         let turn_id = self.allocate_turn();
-        let active = ActiveTurn::new(turn_id, new_generation, 0.0, Instant::now());
+        let attachment_ids: Vec<&str> = attachments
+            .iter()
+            .map(|attachment| attachment.id.as_str())
+            .collect();
+        let active = ActiveTurn::new(
+            turn_id,
+            new_generation,
+            0.0,
+            Instant::now(),
+            attachments.clone(),
+        );
         let cancel = active.cancel.clone();
         self.active = Some(active);
         self.status = Status::Thinking;
@@ -819,8 +1026,12 @@ impl Session {
                 "generation": new_generation,
                 "input": "text",
                 "chars": char_count,
+                "attachment_ids": attachment_ids,
             }),
         );
+        send_state(sink, "thinking", new_generation, Some(turn_id)).await?;
+        self.emit_attachment_added(sink, turn_id, new_generation, &attachments)
+            .await?;
         spawn_turn_worker(
             self.inbound_tx.clone(),
             pipeline,
@@ -829,7 +1040,7 @@ impl Session {
             TurnJob::Text(text),
             cancel,
         );
-        send_state(sink, "thinking", new_generation, Some(turn_id)).await
+        Ok(())
     }
 
     async fn handle_interrupt<S>(
@@ -1066,13 +1277,20 @@ impl Session {
                 elapsed_ms,
                 ..
             } => {
-                if let Some(active) = self.active.as_mut() {
+                let attachments = if let Some(active) = self.active.as_mut() {
                     active.asr_ms = elapsed_ms;
-                }
+                    active.attachments.clone()
+                } else {
+                    Vec::new()
+                };
                 let source = match source {
                     TranscriptSource::Asr => "asr",
                     TranscriptSource::Text => "text",
                 };
+                let attachment_ids: Vec<&str> = attachments
+                    .iter()
+                    .map(|attachment| attachment.id.as_str())
+                    .collect();
                 self.record(
                     "web.transcript",
                     json!({
@@ -1081,6 +1299,7 @@ impl Session {
                         "text": text,
                         "asr_ms": elapsed_ms,
                         "source": source,
+                        "attachment_ids": attachment_ids,
                     }),
                 );
                 send_json(
@@ -1093,6 +1312,7 @@ impl Session {
                         "final": true,
                         "asr_ms": elapsed_ms,
                         "source": source,
+                        "attachments": attachments,
                     }),
                 )
                 .await

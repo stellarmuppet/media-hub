@@ -1,10 +1,12 @@
 # Web surface design note — primary phone/desktop interface (epic `sw-0jb`)
 
-Status: **implemented through `sw-0jb.4` (2026-12-27)** — shared voice
-pipeline, hub web listener/WS subset, SPA/PWA shell, and client audio engine/
-waveforms/PTT/cancel are live and desktop-validated; `sw-0jb.5` attachments,
-`.6` Opus-over-WS, `.7` deferred WebRTC spike, `.8` Tailscale/phone validation
-remain. Original plan/task-out (2026-12-26), fast-follow after M2 voice POC. User
+Status: **implemented through `sw-0jb.5` (2026-12-27)** — shared voice
+pipeline, hub web listener/WS subset, SPA/PWA shell, client audio engine/
+waveforms/PTT/cancel, and the multimodal attachment pipeline (local upload
+store, protocol metadata, SPA capture/upload/display) are live and
+desktop-validated; `.6` Opus-over-WS, `.7` deferred WebRTC spike, `.8`
+Tailscale/phone validation remain. Original plan/task-out (2026-12-26),
+fast-follow after M2 voice POC. User
 direction: the web app becomes the **primary interaction surface** going
 forward (Android Chrome on the phone, desktop Chrome at the desk), not a
 throwaway side quest; it must be planned around **multimodal expansion**
@@ -202,4 +204,31 @@ u64 start_frame (cumulative frames at 48 kHz timeline) · payload
   `docs/implementation-notes.md` sections for `sw-0jb.1`–`.4` (desktop headless
   Chrome fake-media PTT/cancel/reconnect metrics; live WS PTT turn metrics;
   phone/Tailscale validation still `sw-0jb.8`).
+
+## Attachments implemented 2026-12-27 (`sw-0jb.5`)
+
+- `POST /api/attachments` accepts multipart (`file`, optional `thumbnail`,
+  `source`/`width`/`height`/`duration_ms`) or raw MIME + `X-Filename`;
+  requires `Content-Length`; allow-lists image (jpeg/png/webp/heic/heif),
+  video (mp4/webm/quicktime), and audio (wav/mpeg/mp4/ogg/opus/webm);
+  rejects with 413/415/400/411; returns metadata `{id (sha256),
+  kind, mime, size, sha256, filename, source, created_at_ms, width?, height?,
+  duration_ms?, url, thumbnail_url?}`. Originals, optional client thumbnails,
+  and `metadata.json` live under `<state_dir>/attachments/<id>/`; GET original
+  `/api/attachments/<id>`, metadata `/metadata`, thumbnail `/thumbnail`; no
+  server transcoding and no cloud upload; optional `attachment_retention_days`
+  purge.
+- `ptt.down` and `text.send` accept `attachments: [id | {id}]` (bounded by
+  `max_attachments_per_turn` default 4 and `max_attachment_turn_bytes` default
+  50 MiB). Hub emits `attachment.added {turn_id, generation, attachments}`,
+  includes `attachments` on `transcript`, and logs `attachment.added` plus
+  `attachment_ids` in `web.turn`/`web.transcript`; errors
+  `attachment_not_found`/`too_many_attachments`/`attachments_too_large`/
+  `bad_attachments` are returned before starting a turn.
+- SPA attachment drawer (Camera photo, Gallery/Photo, Short video, Audio
+  clip/File), client-side image/video thumbnails + dimensions/duration,
+  pending upload chips (uploading/error/ready/remove), chat blocks with
+  lightbox image, inline video, audio clip chip; pending attachments ride the
+  next PTT/typed turn and return to the tray if a turn ends before transcript.
+  Chat/vision model consumption of attachment bytes is still a follow-up.
 
